@@ -14,7 +14,6 @@ import { createUiPrefsStore, makeItemPrefKey } from '../src/core/ui-prefs-store.
 
 const ALLOWED_SLOT_ICONS = new Set([
   'folder', 'worktree', 'branch', 'git', 'refresh', 'pull', 'push', 'commit', 'check', 'alert', 'sparkles', 'panel',
-  'play', 'stop', 'package', 'external', 'bolt', 'server',
 ]);
 
 function makeTempDir(prefix = 'agy-runner-mr-') {
@@ -72,14 +71,19 @@ function initFakeGitRepo(dir, branch = 'main') {
 
 function assertSlotContract(renderRes) {
   for (const act of renderRes.headerActions || []) {
-    assert.equal(ALLOWED_SLOT_ICONS.has(act.icon), true, `Unsupported headerAction icon: ${act.icon}`);
+    if (act.icon !== undefined) {
+      assert.equal(ALLOWED_SLOT_ICONS.has(act.icon), true, `Unsupported headerAction icon: ${act.icon}`);
+    }
+    assert.equal(Boolean(act.label) || ALLOWED_SLOT_ICONS.has(act.icon), true, `Header action ${act.id} must have a label or whitelisted icon`);
   }
   for (const row of renderRes.rows || []) {
     assert.deepEqual(row.badges, [], `Row ${row.id} must have badges: []`);
     assert.equal(ALLOWED_SLOT_ICONS.has(row.icon), true, `Unsupported row icon: ${row.icon}`);
     for (const act of row.actions || []) {
-      assert.equal(act.label, '', `Row action ${act.id} must have empty label`);
-      assert.equal(ALLOWED_SLOT_ICONS.has(act.icon), true, `Unsupported row action icon: ${act.icon}`);
+      if (act.icon !== undefined) {
+        assert.equal(ALLOWED_SLOT_ICONS.has(act.icon), true, `Unsupported row action icon: ${act.icon}`);
+      }
+      assert.equal(Boolean(act.label) || ALLOWED_SLOT_ICONS.has(act.icon), true, `Row action ${act.id} must have a label or whitelisted icon`);
     }
   }
 }

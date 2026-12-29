@@ -198,11 +198,21 @@ function normalizeUriToPath(uri) {
     return '';
   }
   if (!trimmed.startsWith('file://')) {
+    if (/^\/[A-Za-z]:(?:[\\/]|$)/.test(trimmed)) {
+      return `${trimmed[1].toUpperCase()}${trimmed.slice(2)}`;
+    }
     return trimmed;
   }
   try {
     const parsed = new URL(trimmed);
-    return decodeURIComponent(parsed.pathname);
+    const decoded = decodeURIComponent(parsed.pathname);
+    if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+      return `//${parsed.hostname}${decoded}`;
+    }
+    if (/^\/[A-Za-z]:(?:\/|$)/.test(decoded)) {
+      return `${decoded[1].toUpperCase()}${decoded.slice(2)}`;
+    }
+    return decoded;
   } catch {
     return trimmed;
   }

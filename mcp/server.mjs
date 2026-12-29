@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readJsonFile, resolveDaemonInfoPath, resolveDataDir } from '../src/core/paths.mjs';
+import { isPathEqual, readJsonFile, resolveDaemonInfoPath, resolveDataDir } from '../src/core/paths.mjs';
 import { createProcessManager } from '../src/core/process-manager.mjs';
 import { createRegistryStore } from '../src/core/registry-store.mjs';
 import { createUiPrefsStore } from '../src/core/ui-prefs-store.mjs';
@@ -960,7 +960,7 @@ function safeRealPath(filePath) {
 function isDirectInvocation() {
   const entryArg = process.argv[1];
   if (!entryArg) return false;
-  return safeRealPath(entryArg) === safeRealPath(fileURLToPath(import.meta.url));
+  return isPathEqual(safeRealPath(entryArg), safeRealPath(fileURLToPath(import.meta.url)));
 }
 
 if (isDirectInvocation()) {

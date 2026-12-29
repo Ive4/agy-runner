@@ -33,6 +33,51 @@ test('paths helpers normalize file URIs, trailing slashes, and compute stable pr
   assert.equal(id1, id2);
 });
 
+test('Windows path normalization handles leading-slash drive paths, file URIs, drive-letter casing, and legacy cache lookup', (t) => {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  const tmp = makeTempDir('agy-runner-win-path-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const norm = normalizeWorkspacePath(tmp);
+  assert.match(norm, /^[A-Z]:\\/);
+
+  const lowerDrive = `${norm[0].toLowerCase()}${norm.slice(1)}`;
+  const slashPath = `/${lowerDrive.replace(/\\/g, '/')}`;
+  const encodedUri = `file:///${lowerDrive[0]}%3A${lowerDrive.slice(2).replace(/\\/g, '/')}`;
+
+  assert.equal(normalizeWorkspacePath(lowerDrive), norm);
+  assert.equal(normalizeWorkspacePath(slashPath), norm);
+  assert.equal(normalizeWorkspacePath(encodedUri), norm);
+  assert.equal(computeProjectId(slashPath), computeProjectId(norm));
+  assert.equal(computeProjectId(encodedUri), computeProjectId(norm));
+
+  // Verify legacy local-cache entry hashed with lowercase drive letter still resolves.
+  const dataDir = path.join(tmp, 'data');
+  const projectsDir = path.join(dataDir, 'projects');
+  fs.mkdirSync(projectsDir, { recursive: true });
+  const legacyId = 'legacywin001';
+  fs.writeFileSync(
+    path.join(projectsDir, `${legacyId}.json`),
+    JSON.stringify({
+      projectId: legacyId,
+      workspacePath: lowerDrive,
+      displayName: 'Legacy Win App',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+      services: [{ id: 'dev', name: 'Dev', command: 'echo dev', expectedPort: 3000 }],
+      deliveries: [],
+    }),
+  );
+
+  const store = createRegistryStore({ dataDir });
+  const loaded = store.getProject(slashPath);
+  assert.ok(loaded);
+  assert.equal(loaded.displayName, 'Legacy Win App');
+  assert.equal(loaded.services.length, 1);
+  assert.equal(loaded.configSource, 'local-cache');
+});
+
 test('registry CRUD and Git worktree gitCommonDir auto-inheritance', (t) => {
   const tmp = makeTempDir();
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -266,9 +311,31 @@ test('env-loader parses dotenv syntax and merges precedence with required toolch
   assert.equal(env.FOO, 'from-env');
   assert.equal(env.BAR, 'from-local');
   assert.equal(env.BAZ, 'from-item');
-  assert.ok(env.PATH.includes('/opt/homebrew/bin'));
-  assert.ok(env.PATH.includes('/usr/local/bin'));
-  assert.ok(env.PATH.includes('.local/share/mise/shims'));
-  assert.ok(env.PATH.includes('.cargo/bin'));
-  assert.ok(env.PATH.includes('.local/bin'));
+  if (process.platform !== 'win32') {
+    assert.ok(env.PATH.includes('/opt/homebrew/bin'));
+    assert.ok(env.PATH.includes('/usr/local/bin'));
+  }
+  assert.ok(env.PATH.includes(path.join('.local', 'share', 'mise', 'shims')));
+  assert.ok(env.PATH.includes(path.join('.cargo', 'bin')));
+  assert.ok(env.PATH.includes(path.join('.local', 'bin')));
+});
+
+test('env-loader consolidates mixed-case Windows Path into PATH', async (t) => {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  const tmp = makeTempDir('agy-runner-env-win-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const customDir = 'C:\\CustomTools\\bin';
+  const env = await loadExecutionEnv({
+    workspacePath: tmp,
+    baseEnv: { Path: customDir, EXISTING: 'yes' },
+    skipLoginShell: true,
+  });
+
+  assert.equal(env.EXISTING, 'yes');
+  assert.equal('Path' in env, false);
+  assert.ok(env.PATH.includes(customDir));
+  assert.ok(env.PATH.includes(path.join('.local', 'share', 'mise', 'shims')));
 });

@@ -7,13 +7,17 @@ let cachedLoginPathPromise = null;
 
 function getRequiredPathDirs() {
   const home = os.homedir();
-  return [
+  const dirs = [
     path.join(home, '.local', 'share', 'mise', 'shims'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
+  ];
+  if (process.platform !== 'win32') {
+    dirs.push('/opt/homebrew/bin', '/usr/local/bin');
+  }
+  dirs.push(
     path.join(home, '.cargo', 'bin'),
     path.join(home, '.local', 'bin'),
-  ];
+  );
+  return dirs;
 }
 
 function getLoginShellPath() {
@@ -44,16 +48,37 @@ function getLoginShellPath() {
 function mergePathEntries(...pathStrings) {
   const seen = new Set();
   const result = [];
+  const isWin = process.platform === 'win32';
   for (const str of pathStrings) {
     if (!str) continue;
     for (const rawEntry of str.split(path.delimiter)) {
       const entry = rawEntry.trim();
-      if (!entry || seen.has(entry)) continue;
-      seen.add(entry);
+      if (!entry) continue;
+      const key = isWin ? entry.toLowerCase() : entry;
+      if (seen.has(key)) continue;
+      seen.add(key);
       result.push(entry);
     }
   }
   return result.join(path.delimiter);
+}
+
+function consolidatePathKey(envObj) {
+  if (process.platform !== 'win32') return;
+  const collected = [];
+  for (const key of Object.keys(envObj)) {
+    if (key.toLowerCase() === 'path') {
+      if (envObj[key] !== undefined && envObj[key] !== null) {
+        collected.push(String(envObj[key]));
+      }
+      if (key !== 'PATH') {
+        delete envObj[key];
+      }
+    }
+  }
+  if (collected.length > 0) {
+    envObj.PATH = mergePathEntries(...collected);
+  }
 }
 
 export function parseDotEnv(content) {
@@ -141,6 +166,7 @@ export async function loadExecutionEnv({
       merged[k] = String(v);
     }
   }
+  consolidatePathKey(merged);
 
   const loginPath = skipLoginShell ? '' : await getLoginShellPath();
   const requiredDirs = getRequiredPathDirs().join(path.delimiter);
@@ -149,6 +175,7 @@ export async function loadExecutionEnv({
   const wsEnv = readDotEnvFile(workspacePath, '.env');
   const wsEnvLocal = readDotEnvFile(workspacePath, '.env.local');
   Object.assign(merged, wsEnv, wsEnvLocal);
+  consolidatePathKey(merged);
 
   const resolvedWs = workspacePath ? path.resolve(workspacePath) : '';
   const resolvedCwd = cwd ? path.resolve(resolvedWs || process.cwd(), cwd) : '';
@@ -158,17 +185,29 @@ export async function loadExecutionEnv({
       readDotEnvFile(resolvedCwd, '.env'),
       readDotEnvFile(resolvedCwd, '.env.local'),
     );
+    consolidatePathKey(merged);
   }
 
+  let hasItemPath = false;
+  let itemPathValue = '';
   for (const [k, v] of Object.entries(itemEnv || {})) {
     if (v !== undefined && v !== null) {
-      merged[k] = String(v);
+      if (process.platform === 'win32' && k.toLowerCase() === 'path') {
+        hasItemPath = true;
+        itemPathValue = String(v);
+      } else {
+        if (k === 'PATH') {
+          hasItemPath = true;
+          itemPathValue = String(v);
+        }
+        merged[k] = String(v);
+      }
     }
   }
 
   // Ensure standard toolchain paths are always present even if .env or itemEnv touched PATH.
-  if (itemEnv && Object.prototype.hasOwnProperty.call(itemEnv, 'PATH')) {
-    merged.PATH = mergePathEntries(String(itemEnv.PATH), combinedPath);
+  if (hasItemPath) {
+    merged.PATH = mergePathEntries(itemPathValue, combinedPath);
   } else {
     merged.PATH = mergePathEntries(merged.PATH || '', combinedPath);
   }

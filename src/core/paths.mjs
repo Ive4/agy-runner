@@ -30,29 +30,105 @@ export function resolveProjectConfigPath(workspacePath) {
   return path.join(normalized, PROJECT_CONFIG_REL_PATH);
 }
 
+export function stripTrailingSeparators(filePath, platform = process.platform) {
+  if (typeof filePath !== 'string' || filePath.length === 0) {
+    return '';
+  }
+  if (platform === 'win32') {
+    if (/^[A-Za-z]:[\\/]+$/.test(filePath)) {
+      return `${filePath[0].toUpperCase()}:\\`;
+    }
+    if (/^[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]*$/.test(filePath)) {
+      return filePath.replace(/[\\/]+$/, '');
+    }
+    return filePath.replace(/[\\/]+$/, '');
+  }
+  if (filePath.length > 1) {
+    const stripped = filePath.replace(/\/+$/, '');
+    return stripped.length === 0 ? '/' : stripped;
+  }
+  return filePath;
+}
+
+function canonicalizePath(resolved, platform = process.platform) {
+  let target = resolved;
+  try {
+    if (fs.existsSync(target)) {
+      if (typeof fs.realpathSync.native === 'function') {
+        target = fs.realpathSync.native(target);
+      } else {
+        target = fs.realpathSync(target);
+      }
+    }
+  } catch {
+    try {
+      if (fs.existsSync(target)) {
+        target = fs.realpathSync(target);
+      }
+    } catch {
+      // Keep path.resolve result if realpath fails (e.g., broken symlink or permissions).
+    }
+  }
+  if (platform === 'win32' && /^[a-z]:/.test(target)) {
+    target = `${target[0].toUpperCase()}${target.slice(1)}`;
+  }
+  return stripTrailingSeparators(target, platform);
+}
+
+export function isPathEqual(a, b, platform = process.platform) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) {
+    return false;
+  }
+  const left = stripTrailingSeparators(
+    platform === 'win32' ? path.win32.normalize(a) : path.posix.normalize(a),
+    platform,
+  );
+  const right = stripTrailingSeparators(
+    platform === 'win32' ? path.win32.normalize(b) : path.posix.normalize(b),
+    platform,
+  );
+  return platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+export function isPathInsideDir(rootDir, targetDir, platform = process.platform) {
+  if (typeof rootDir !== 'string' || typeof targetDir !== 'string' || !rootDir || !targetDir) {
+    return false;
+  }
+  const normRoot = stripTrailingSeparators(
+    platform === 'win32' ? path.win32.normalize(rootDir) : path.posix.normalize(rootDir),
+    platform,
+  );
+  const normTarget = stripTrailingSeparators(
+    platform === 'win32' ? path.win32.normalize(targetDir) : path.posix.normalize(targetDir),
+    platform,
+  );
+  const left = platform === 'win32' ? normRoot.toLowerCase() : normRoot;
+  const right = platform === 'win32' ? normTarget.toLowerCase() : normTarget;
+  if (left === right) {
+    return true;
+  }
+  const sep = platform === 'win32' ? '\\' : '/';
+  const prefix = left.endsWith(sep) ? left : `${left}${sep}`;
+  return right.startsWith(prefix);
+}
+
 export function normalizeWorkspacePath(uriOrPath) {
   if (typeof uriOrPath !== 'string' || uriOrPath.trim().length === 0) {
     return '';
   }
   let target = uriOrPath.trim();
   if (target.startsWith('file://')) {
-    target = fileURLToPath(target);
-  }
-  let resolved = path.resolve(target);
-  try {
-    if (fs.existsSync(resolved)) {
-      resolved = fs.realpathSync(resolved);
-    }
-  } catch {
-    // Keep path.resolve result if realpath fails (e.g., broken symlink or permissions).
-  }
-  if (resolved.length > 1) {
-    resolved = resolved.replace(/\/+$/, '');
-    if (resolved.length === 0) {
-      resolved = '/';
+    try {
+      target = fileURLToPath(target);
+    } catch {
+      return '';
     }
   }
-  return resolved;
+  if (process.platform === 'win32' && /^\/[A-Za-z]:(?:[\\/]|$)/.test(target)) {
+    target = target.slice(1);
+  }
+  const resolved = path.resolve(target);
+  return canonicalizePath(resolved);
 }
 
 export function computeProjectId(workspacePath) {
@@ -79,15 +155,7 @@ function parseGitHead(gitDir) {
 }
 
 function normalizeExistingPath(filePath) {
-  const resolved = path.resolve(filePath);
-  try {
-    if (fs.existsSync(resolved)) {
-      return fs.realpathSync(resolved);
-    }
-  } catch {
-    // Ignore realpath failure.
-  }
-  return resolved.length > 1 ? resolved.replace(/\/+$/, '') : resolved;
+  return canonicalizePath(path.resolve(filePath));
 }
 
 export function resolveGitInfo(workspacePath) {

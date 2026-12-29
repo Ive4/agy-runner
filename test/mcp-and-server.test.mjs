@@ -339,11 +339,13 @@ test('MCP bridges live through Sidecar daemon.json loopback endpoint and wakes U
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  // Verify daemon.json exists with 0o600 permissions
+  // Verify daemon.json exists with 0o600 permissions on POSIX
   const daemonPath = path.join(dataDir, 'daemon.json');
   assert.equal(fs.existsSync(daemonPath), true);
-  const mode = fs.statSync(daemonPath).mode & 0o777;
-  assert.equal(mode, 0o600);
+  if (process.platform !== 'win32') {
+    const mode = fs.statSync(daemonPath).mode & 0o777;
+    assert.equal(mode, 0o600);
+  }
 
   const origin = `http://127.0.0.1:${instance.port}`;
   const postApi = async (route, body) => {
@@ -699,14 +701,19 @@ test('powertools-slot-provider handles op:render (empty & registered) and op:act
 
   const ALLOWED_SLOT_ICONS = new Set([
     'folder', 'worktree', 'branch', 'git', 'refresh', 'pull', 'push', 'commit', 'check', 'alert', 'sparkles', 'panel',
-    'play', 'stop', 'package', 'external', 'bolt', 'server',
   ]);
   const assertCompactSingleLine = (row) => {
     assert.deepEqual(row.badges, []);
     assert.equal(ALLOWED_SLOT_ICONS.has(row.icon), true, `Unsupported row icon: ${row.icon}`);
     for (const act of row.actions) {
-      assert.equal(act.label, '', `Action ${act.id} must have empty label for single-line compact mode`);
-      assert.equal(ALLOWED_SLOT_ICONS.has(act.icon), true, `Unsupported action icon: ${act.icon}`);
+      if (act.icon !== undefined) {
+        assert.equal(ALLOWED_SLOT_ICONS.has(act.icon), true, `Unsupported action icon: ${act.icon}`);
+      }
+      assert.equal(
+        Boolean(act.label) || ALLOWED_SLOT_ICONS.has(act.icon),
+        true,
+        `Action ${act.id} must have a label or whitelisted icon`,
+      );
     }
   };
 
@@ -774,14 +781,33 @@ test('powertools-slot-provider handles op:render (empty & registered) and op:act
   assert.equal(regRender.rows.length, 2);
   assertCompactSingleLine(regRender.rows[0]);
   assertCompactSingleLine(regRender.rows[1]);
-  assert.equal(regRender.rows[0].icon, 'server');
+  assert.equal(regRender.rows[0].icon, 'commit');
   assert.equal(regRender.rows[0].actions[0].id, 'start:web');
-  assert.equal(regRender.rows[0].actions[0].icon, 'play');
+  assert.equal(regRender.rows[0].actions[0].label, '启动');
   assert.equal(regRender.rows[0].actions[0].tooltip, '启动');
-  assert.equal(regRender.rows[1].icon, 'package');
+  assert.equal(regRender.rows[1].icon, 'folder');
   assert.equal(regRender.rows[1].actions[0].id, 'build:site');
-  assert.equal(regRender.rows[1].actions[0].icon, 'package');
+  assert.equal(regRender.rows[1].actions[0].label, '打包');
   assert.equal(regRender.rows[1].actions[0].tooltip, '打包');
+
+  // Windows-style workspace paths (file:///d%3A/... and /d:/...) resolve identically
+  if (process.platform === 'win32') {
+    const slashWs = `/${regWs[0].toLowerCase()}${regWs.slice(1).replace(/\\/g, '/')}`;
+    const uriWs = `file:///${regWs[0].toLowerCase()}%3A${regWs.slice(2).replace(/\\/g, '/')}`;
+    for (const candidateWs of [slashWs, uriWs]) {
+      const winRender = await handler({
+        id: 'r-win-ws',
+        op: 'render',
+        slot: 'overview',
+        language: 'zh-CN',
+        workspacePaths: [candidateWs],
+      });
+      assert.equal(winRender.badge, '0/1');
+      assert.equal(winRender.rows.length, 2);
+      assertCompactSingleLine(winRender.rows[0]);
+      assertCompactSingleLine(winRender.rows[1]);
+    }
+  }
 
   // Action: open-panel
   const openPanelRes = await handler({
@@ -813,8 +839,10 @@ test('powertools-slot-provider handles op:render (empty & registered) and op:act
   assert.equal(runningRender.badge, '1/1');
   assert.equal(runningRender.badgeTone, 'ok');
   assertCompactSingleLine(runningRender.rows[0]);
-  assert.equal(runningRender.rows[0].actions[0].icon, 'external');
-  assert.equal(runningRender.rows[0].actions[1].icon, 'stop');
+  assert.equal(runningRender.rows[0].actions[0].id, 'open-url:web');
+  assert.equal(runningRender.rows[0].actions[0].label, '预览');
+  assert.equal(runningRender.rows[0].actions[1].id, 'stop:web');
+  assert.equal(runningRender.rows[0].actions[1].label, '停止');
 
   const openUrlAct = await handler({
     id: 'a-url',

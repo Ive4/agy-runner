@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   computeProjectId,
+  isPathEqual,
   normalizeWorkspacePath,
   readJsonFile,
   resolveDataDir,
@@ -298,7 +299,17 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
 
     // 2. Second priority: local plugin_data cache (legacy projects without workspace config)
     const cachePath = projectFilePath(projectId);
-    const exact = readJsonFile(cachePath, null);
+    let exact = readJsonFile(cachePath, null);
+    let exactCachePath = cachePath;
+    if (!exact && process.platform === 'win32') {
+      const legacyMatch = listProjects().find((proj) => (
+        proj?.workspacePath && isPathEqual(normalizeWorkspacePath(proj.workspacePath), normalized)
+      ));
+      if (legacyMatch) {
+        exact = legacyMatch;
+        exactCachePath = projectFilePath(legacyMatch.projectId);
+      }
+    }
     if (exact) {
       const exactRepos = Array.isArray(exact.repos) && exact.repos.length > 0
         ? enrichRepos(normalized, exact.repos)
@@ -313,7 +324,7 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
         isWorktree: gitInfo.isWorktree,
         inheritedFrom: null,
         inheritedName: null,
-        configPath: cachePath,
+        configPath: exactCachePath,
         configSource: 'local-cache',
       };
     }
@@ -359,11 +370,11 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
       // 4b. Fallback to registered projects sharing the same gitCommonDir
       const candidates = listProjects();
       const source = candidates.find((proj) => {
-        if (proj.gitCommonDir && proj.gitCommonDir === gitInfo.gitCommonDir) {
+        if (proj.gitCommonDir && isPathEqual(normalizeWorkspacePath(proj.gitCommonDir), gitInfo.gitCommonDir)) {
           return true;
         }
         const resolved = resolveGitCommonDir(proj.workspacePath);
-        return Boolean(resolved && resolved === gitInfo.gitCommonDir);
+        return Boolean(resolved && isPathEqual(resolved, gitInfo.gitCommonDir));
       });
 
       if (source) {

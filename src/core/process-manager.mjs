@@ -56,6 +56,40 @@ function formatServiceUrl(service, port) {
   return tpl.replaceAll('{port}', String(port));
 }
 
+function spawnShellCommand(command, { cwd, env }) {
+  if (process.platform === 'win32') {
+    return spawn(command, {
+      cwd,
+      env,
+      shell: true,
+      windowsHide: true,
+      detached: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  }
+  return spawn('/bin/sh', ['-c', command], {
+    cwd,
+    env,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function execShellCommand(command, { cwd, timeout = 5000 }) {
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      execFile(
+        process.env.ComSpec || 'cmd.exe',
+        ['/d', '/s', '/c', command],
+        { cwd, timeout, windowsHide: true },
+        () => resolve(),
+      );
+      return;
+    }
+    execFile('/bin/sh', ['-c', command], { cwd, timeout }, () => resolve());
+  });
+}
+
 function notifyMacOS(title, message) {
   if (process.platform !== 'darwin') return;
   const safeTitle = String(title || 'AGY Runner').replace(/"/g, '\\"');
@@ -437,12 +471,7 @@ export function createProcessManager({
     emitChange(normWs);
 
     const sniffed = [];
-    const child = spawn('/bin/sh', ['-c', spec.command], {
-      cwd,
-      env,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = spawnShellCommand(spec.command, { cwd, env });
 
     state.child = child;
     state.pid = child.pid ?? null;
@@ -586,9 +615,7 @@ export function createProcessManager({
 
     if (spec?.stopCommand) {
       const cwd = spec.cwd ? path.resolve(normWs, spec.cwd) : normWs;
-      await new Promise((resolve) => {
-        execFile('/bin/sh', ['-c', spec.stopCommand], { cwd, timeout: 5000 }, () => resolve());
-      });
+      await execShellCommand(spec.stopCommand, { cwd, timeout: 5000 });
     }
 
     const targetPid = state.child?.pid ?? state.pid ?? state.externalPid;
@@ -680,12 +707,7 @@ export function createProcessManager({
     });
 
     const exitResult = await new Promise((resolve) => {
-      const child = spawn('/bin/sh', ['-c', spec.command], {
-        cwd,
-        env,
-        detached: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const child = spawnShellCommand(spec.command, { cwd, env });
       child.stdout?.on('data', (chunk) => buf.append(chunk.toString('utf8')));
       child.stderr?.on('data', (chunk) => buf.append(chunk.toString('utf8')));
       child.once('error', (err) => {

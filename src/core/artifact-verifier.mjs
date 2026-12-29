@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -249,6 +249,26 @@ function execFilePromise(bin, args, options = {}) {
   });
 }
 
+function spawnDetachedPromise(bin, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    try {
+      const child = spawn(bin, args, {
+        shell: false,
+        detached: true,
+        stdio: 'ignore',
+        ...options,
+      });
+      child.once('error', (err) => reject(err));
+      child.once('spawn', () => {
+        child.unref?.();
+        resolve();
+      });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 export async function executeDeliveryAction({
   kind,
   artifactPath,
@@ -270,12 +290,30 @@ export async function executeDeliveryAction({
 
     if (kind === 'reveal_in_finder') {
       if (!resolvedArtifact) return { ok: false, error: 'Missing artifactPath' };
+      if (process.platform === 'win32') {
+        const winPath = path.win32.normalize(resolvedArtifact);
+        await spawnDetachedPromise('explorer.exe', [`/select,${winPath}`]);
+        return { ok: true, message: `已在资源管理器中定位 ${path.basename(resolvedArtifact)}` };
+      }
+      if (process.platform === 'linux') {
+        await execFilePromise('xdg-open', [path.dirname(resolvedArtifact)]);
+        return { ok: true, message: `已打开所在目录 ${path.basename(resolvedArtifact)}` };
+      }
       await execFilePromise('open', ['-R', resolvedArtifact]);
       return { ok: true, message: `已在 Finder 中定位 ${path.basename(resolvedArtifact)}` };
     }
 
     if (kind === 'open_file') {
       if (!resolvedArtifact) return { ok: false, error: 'Missing artifactPath' };
+      if (process.platform === 'win32') {
+        const winPath = path.win32.normalize(resolvedArtifact);
+        await spawnDetachedPromise('explorer.exe', [winPath]);
+        return { ok: true, message: `已打开 ${path.basename(resolvedArtifact)}` };
+      }
+      if (process.platform === 'linux') {
+        await execFilePromise('xdg-open', [resolvedArtifact]);
+        return { ok: true, message: `已打开 ${path.basename(resolvedArtifact)}` };
+      }
       await execFilePromise('open', [resolvedArtifact]);
       return { ok: true, message: `已打开 ${path.basename(resolvedArtifact)}` };
     }
@@ -320,10 +358,18 @@ export async function executeDeliveryAction({
 
     if (kind === 'custom_command') {
       if (!command) return { ok: false, error: 'Missing custom command' };
-      await execFilePromise('/bin/sh', ['-c', command], {
-        cwd: workspacePath || process.cwd(),
-        timeout: 60000,
-      });
+      if (process.platform === 'win32') {
+        await execFilePromise(
+          process.env.ComSpec || 'cmd.exe',
+          ['/d', '/s', '/c', command],
+          { cwd: workspacePath || process.cwd(), timeout: 60000, windowsHide: true },
+        );
+      } else {
+        await execFilePromise('/bin/sh', ['-c', command], {
+          cwd: workspacePath || process.cwd(),
+          timeout: 60000,
+        });
+      }
       return { ok: true, message: '动作执行完成' };
     }
 

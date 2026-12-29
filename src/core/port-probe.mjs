@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { normalizeWorkspacePath, resolveGitCommonDir } from './paths.mjs';
+import path from 'node:path';
+import { isPathEqual, isPathInsideDir, normalizeWorkspacePath, resolveGitCommonDir } from './paths.mjs';
 
 const ANSI_REGEX = /\x1b\[[0-9;]*[A-Za-z]/g;
 const URL_REGEX = /https?:\/\/(?:\[[0-9a-f:]+\]|[^\s"'<>()[\]:/?#]+)(?::\d+)?(?:[/?#][^\s"'<>()[\]]*)?/gi;
@@ -148,10 +150,152 @@ function parseLsofFields(output) {
   return records;
 }
 
+function extractLocalPort(localAddr) {
+  if (typeof localAddr !== 'string') return null;
+  const match = localAddr.match(/:(\d+)$/);
+  if (!match) return null;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+function parseNetstatListenerPid(output, targetPort) {
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !/^TCP/i.test(line)) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length < 5) continue;
+    const localAddr = parts[1];
+    const state = parts[3];
+    const pid = Number(parts[4]);
+    if (state.toUpperCase() !== 'LISTENING') continue;
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (extractLocalPort(localAddr) === targetPort) {
+      return pid;
+    }
+  }
+  return null;
+}
+
+function extractWindowsPathsFromCommandLine(commandLine) {
+  if (typeof commandLine !== 'string' || !commandLine) return [];
+  const candidates = [];
+  const quotedRe = /"([A-Za-z]:[\\/][^"]+)"/g;
+  let m;
+  while ((m = quotedRe.exec(commandLine)) !== null) {
+    candidates.push(m[1]);
+  }
+  const unquotedRe = /(?:^|[\s=])([A-Za-z]:[\\/][^\s"']+)/g;
+  while ((m = unquotedRe.exec(commandLine)) !== null) {
+    candidates.push(m[1]);
+  }
+  return candidates;
+}
+
+async function inspectWindowsPortOwner({ numericPort, workspacePath }) {
+  const netstatRes = await execFileAsync('netstat', ['-ano', '-p', 'tcp'], {
+    timeout: 3000,
+    windowsHide: true,
+  });
+  if (!netstatRes.stdout.trim()) {
+    return { occupied: false };
+  }
+  const pid = parseNetstatListenerPid(netstatRes.stdout, numericPort);
+  if (!pid) {
+    return { occupied: false };
+  }
+
+  let commandName = undefined;
+  let commandLine = '';
+  const psRes = await execFileAsync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' | Select-Object Name,CommandLine | ConvertTo-Json -Compress)`,
+    ],
+    { timeout: 3000, windowsHide: true },
+  );
+  if (psRes.stdout.trim()) {
+    try {
+      const info = JSON.parse(psRes.stdout.trim());
+      if (info && typeof info === 'object') {
+        if (typeof info.Name === 'string' && info.Name.trim()) {
+          commandName = info.Name.trim();
+        }
+        if (typeof info.CommandLine === 'string') {
+          commandLine = info.CommandLine;
+        }
+      }
+    } catch {
+      // Ignore JSON parse errors; keep PID fallback.
+    }
+  }
+
+  let relation = 'other-process';
+  let matchedDir = undefined;
+  const normWs = workspacePath ? normalizeWorkspacePath(workspacePath) : '';
+
+  if (normWs && commandLine) {
+    const wsLowerForward = normWs.replace(/\\/g, '/').toLowerCase();
+    const cmdForwardLower = commandLine.replace(/\\/g, '/').toLowerCase();
+    const wsIdx = cmdForwardLower.indexOf(wsLowerForward);
+    if (wsIdx !== -1) {
+      const nextChar = cmdForwardLower[wsIdx + wsLowerForward.length] || '';
+      if (!nextChar || nextChar === '/' || nextChar === '"' || nextChar === "'" || /\s/.test(nextChar)) {
+        relation = 'same-project';
+        matchedDir = normWs;
+      }
+    }
+
+    if (relation === 'other-process') {
+      const wsGitCommon = resolveGitCommonDir(normWs);
+      const candidates = extractWindowsPathsFromCommandLine(commandLine);
+      for (const rawCandidate of candidates) {
+        const normCandidate = normalizeWorkspacePath(rawCandidate);
+        if (!normCandidate) continue;
+        if (isPathInsideDir(normWs, normCandidate, 'win32')) {
+          relation = 'same-project';
+          matchedDir = normWs;
+          break;
+        }
+        if (wsGitCommon) {
+          let checkDir = normCandidate;
+          try {
+            if (fs.existsSync(checkDir) && !fs.statSync(checkDir).isDirectory()) {
+              checkDir = path.dirname(checkDir);
+            }
+          } catch {
+            // Keep checkDir as-is.
+          }
+          const candGitCommon = resolveGitCommonDir(checkDir);
+          if (candGitCommon && isPathEqual(wsGitCommon, candGitCommon, 'win32')) {
+            relation = 'sibling-worktree';
+            matchedDir = checkDir;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    occupied: true,
+    relation,
+    pid,
+    command: commandName,
+    cwd: matchedDir,
+  };
+}
+
 export async function inspectPortOwner({ port, workspacePath } = {}) {
   const numericPort = Number(port);
   if (!Number.isInteger(numericPort) || numericPort <= 0 || numericPort > 65535) {
     return { occupied: false };
+  }
+
+  if (process.platform === 'win32') {
+    return inspectWindowsPortOwner({ numericPort, workspacePath });
   }
 
   const listenerRes = await execFileAsync('lsof', [
@@ -195,12 +339,12 @@ export async function inspectPortOwner({ port, workspacePath } = {}) {
   const normCwd = cwd ? normalizeWorkspacePath(cwd) : '';
 
   if (normWs && normCwd) {
-    if (normCwd === normWs || normCwd.startsWith(`${normWs}/`)) {
+    if (isPathEqual(normWs, normCwd) || isPathInsideDir(normWs, normCwd)) {
       relation = 'same-project';
     } else {
       const wsGitCommon = resolveGitCommonDir(normWs);
       const cwdGitCommon = resolveGitCommonDir(normCwd);
-      if (wsGitCommon && cwdGitCommon && wsGitCommon === cwdGitCommon) {
+      if (wsGitCommon && cwdGitCommon && isPathEqual(wsGitCommon, cwdGitCommon)) {
         relation = 'sibling-worktree';
       }
     }
@@ -253,6 +397,21 @@ export async function terminatePid(pid, { graceMs = 1200 } = {}) {
   }
   if (!isPidAlive(numericPid)) {
     return true;
+  }
+
+  if (process.platform === 'win32') {
+    await execFileAsync('taskkill', ['/PID', String(numericPid), '/T', '/F'], {
+      timeout: 4000,
+      windowsHide: true,
+    });
+    const deadline = Date.now() + Math.max(50, graceMs);
+    while (Date.now() < deadline) {
+      if (!isPidAlive(numericPid)) {
+        return true;
+      }
+      await sleep(50);
+    }
+    return !isPidAlive(numericPid);
   }
 
   sendSignalToPidOrGroup(numericPid, 'SIGTERM');

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { readJsonFile, resolveDaemonInfoPath, resolveDataDir } from '../../src/core/paths.mjs';
+import { isPathEqual, normalizeWorkspacePath, readJsonFile, resolveDaemonInfoPath, resolveDataDir } from '../../src/core/paths.mjs';
 import { createProcessManager } from '../../src/core/process-manager.mjs';
 import { createRegistryStore } from '../../src/core/registry-store.mjs';
 import { createUiPrefsStore } from '../../src/core/ui-prefs-store.mjs';
@@ -25,23 +25,45 @@ function isHttpUrl(url) {
   }
 }
 
-function runMacOpen(args) {
+function spawnDetached(bin, args, options = {}) {
   return new Promise((resolve) => {
     try {
-      const child = spawn('open', args, {
+      const child = spawn(bin, args, {
         shell: false,
         detached: true,
         stdio: 'ignore',
+        ...options,
       });
-      child.once('error', (err) => resolve({ ok: false, error: err?.message || 'open failed' }));
+      child.once('error', (err) => resolve({ ok: false, error: err?.message || `${bin} failed` }));
       child.once('spawn', () => {
-        child.unref();
+        child.unref?.();
         resolve({ ok: true });
       });
     } catch (err) {
-      resolve({ ok: false, error: err?.message || 'open failed' });
+      resolve({ ok: false, error: err?.message || `${bin} failed` });
     }
   });
+}
+
+function openUrlPlatform(url) {
+  if (process.platform === 'darwin') {
+    return spawnDetached('open', [url]);
+  }
+  if (process.platform === 'win32') {
+    return spawnDetached('rundll32.exe', ['url.dll,FileProtocolHandler', url], { windowsHide: true });
+  }
+  return spawnDetached('xdg-open', [url]);
+}
+
+function revealPathPlatform(filePath) {
+  if (process.platform === 'darwin') {
+    return spawnDetached('open', ['-R', filePath]);
+  }
+  if (process.platform === 'win32') {
+    const winPath = path.win32.normalize(filePath);
+    return spawnDetached('explorer.exe', [`/select,${winPath}`]);
+  }
+  return spawnDetached('xdg-open', [path.dirname(filePath)]);
 }
 
 function buildOfflineView(project, workspacePath, uiPrefsStore = null) {
@@ -143,16 +165,11 @@ function buildRepoNameMap(view) {
 
 function normalizeWorkspaceCandidate(raw) {
   if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('file://')) {
-    try {
-      return fileURLToPath(trimmed);
-    } catch {
-      return '';
-    }
+  try {
+    return normalizeWorkspacePath(raw);
+  } catch {
+    return '';
   }
-  return trimmed;
 }
 
 function resolvePrimaryWorkspace(req) {
@@ -264,14 +281,12 @@ function buildHeaderActions(isZh, { registered = false, ptFilter = null } = {}) 
       {
         id: 'filter:service',
         label: isZh ? '运行' : 'Run',
-        icon: 'server',
         ...(ptFilter === 'service' ? { tone: 'active' } : {}),
         tooltip: isZh ? '仅显示运行项（再次点击恢复全部）' : 'Filter services',
       },
       {
         id: 'filter:delivery',
         label: isZh ? '交付' : 'Build',
-        icon: 'package',
         ...(ptFilter === 'delivery' ? { tone: 'active' } : {}),
         tooltip: isZh ? '仅显示交付项（再次点击恢复全部）' : 'Filter deliveries',
       },
@@ -298,7 +313,7 @@ function buildServiceRow(svc, isZh, { repoPrefix = '' } = {}) {
   const portNum = svc.activePort ?? svc.expectedPort;
   const baseName = svc.name || svc.id;
   let title = portNum ? `${baseName} :${portNum}` : baseName;
-  let icon = 'server';
+  let icon = 'commit';
   let iconTone = 'neutral';
   const actions = [];
   let tooltip = baseName;
@@ -314,16 +329,14 @@ function buildServiceRow(svc, isZh, { repoPrefix = '' } = {}) {
     if (svc.activeUrl) {
       actions.push({
         id: `open-url:${svc.id}`,
-        label: '',
-        icon: 'external',
+        label: isZh ? '预览' : 'Open',
         tone: 'info',
         tooltip: isZh ? `预览 ${svc.activeUrl}` : `Preview ${svc.activeUrl}`,
       });
     }
     actions.push({
       id: `stop:${svc.id}`,
-      label: '',
-      icon: 'stop',
+      label: isZh ? '停止' : 'Stop',
       tone: 'error',
       tooltip: isZh ? '停止' : 'Stop',
     });
@@ -333,8 +346,7 @@ function buildServiceRow(svc, isZh, { repoPrefix = '' } = {}) {
     iconTone = 'info';
     actions.push({
       id: `stop:${svc.id}`,
-      label: '',
-      icon: 'stop',
+      label: isZh ? '停止' : 'Stop',
       tone: 'neutral',
       tooltip: isZh ? '停止' : 'Stop',
     });
@@ -349,8 +361,8 @@ function buildServiceRow(svc, isZh, { repoPrefix = '' } = {}) {
     }
     actions.push({
       id: `takeover:${svc.id}`,
-      label: '',
-      icon: 'bolt',
+      label: isZh ? '接管' : 'Takeover',
+      icon: 'alert',
       tone: 'warn',
       tooltip: isZh ? '接管并启动' : 'Takeover and start',
     });
@@ -362,14 +374,14 @@ function buildServiceRow(svc, isZh, { repoPrefix = '' } = {}) {
     tooltip = errText;
     actions.push({
       id: `ai-fix:${svc.id}`,
-      label: '',
+      label: isZh ? 'AI 修复' : 'AI Fix',
       icon: 'sparkles',
       tone: 'active',
       tooltip: isZh ? 'AI 修复' : 'AI Fix',
     });
     actions.push({
       id: `start:${svc.id}`,
-      label: '',
+      label: isZh ? '重试' : 'Retry',
       icon: 'refresh',
       tone: 'neutral',
       tooltip: isZh ? '重试' : 'Retry',
@@ -377,8 +389,7 @@ function buildServiceRow(svc, isZh, { repoPrefix = '' } = {}) {
   } else {
     actions.push({
       id: `start:${svc.id}`,
-      label: '',
-      icon: 'play',
+      label: isZh ? '启动' : 'Start',
       tone: 'active',
       tooltip: isZh ? '启动' : 'Start',
     });
@@ -399,7 +410,7 @@ function buildServiceRow(svc, isZh, { repoPrefix = '' } = {}) {
 function buildDeliveryRow(del, isZh, { repoPrefix = '' } = {}) {
   const baseName = del.name || del.id;
   let title = baseName;
-  let icon = 'package';
+  let icon = 'folder';
   let iconTone = 'neutral';
   const actions = [];
   let tooltip = baseName;
@@ -418,7 +429,7 @@ function buildDeliveryRow(del, isZh, { repoPrefix = '' } = {}) {
     if (del.artifact?.path) {
       actions.push({
         id: `reveal:${del.id}`,
-        label: '',
+        label: isZh ? '定位' : 'Reveal',
         icon: 'folder',
         tone: 'info',
         tooltip: isZh ? '定位产物' : 'Reveal artifact',
@@ -426,7 +437,7 @@ function buildDeliveryRow(del, isZh, { repoPrefix = '' } = {}) {
     }
     actions.push({
       id: `build:${del.id}`,
-      label: '',
+      label: isZh ? '重打' : 'Rebuild',
       icon: 'refresh',
       tone: 'neutral',
       tooltip: isZh ? '重新打包' : 'Rebuild',
@@ -439,14 +450,14 @@ function buildDeliveryRow(del, isZh, { repoPrefix = '' } = {}) {
     tooltip = errText;
     actions.push({
       id: `ai-fix:${del.id}`,
-      label: '',
+      label: isZh ? 'AI 修复' : 'AI Fix',
       icon: 'sparkles',
       tone: 'active',
       tooltip: isZh ? 'AI 修复' : 'AI Fix',
     });
     actions.push({
       id: `build:${del.id}`,
-      label: '',
+      label: isZh ? '重试' : 'Retry',
       icon: 'refresh',
       tone: 'neutral',
       tooltip: isZh ? '重试打包' : 'Retry build',
@@ -454,8 +465,7 @@ function buildDeliveryRow(del, isZh, { repoPrefix = '' } = {}) {
   } else {
     actions.push({
       id: `build:${del.id}`,
-      label: '',
-      icon: 'package',
+      label: isZh ? '打包' : 'Build',
       tone: 'active',
       tooltip: isZh ? '打包' : 'Build',
     });
@@ -498,8 +508,8 @@ function findDelivery(view, itemId) {
 export function createSlotProviderHandler(deps = {}) {
   const env = deps.env || process.env;
   const fetchImpl = deps.fetchImpl || fetch;
-  const openUrlFn = deps.openUrl || ((url) => runMacOpen([url]));
-  const revealPathFn = deps.revealPath || ((filePath) => runMacOpen(['-R', filePath]));
+  const openUrlFn = deps.openUrl || openUrlPlatform;
+  const revealPathFn = deps.revealPath || revealPathPlatform;
 
   const resolveDir = (req) => {
     if (deps.dataDir) return deps.dataDir;
@@ -609,7 +619,7 @@ export function createSlotProviderHandler(deps = {}) {
                 actions: [
                   {
                     id: 'ai-register',
-                    label: '',
+                    label: isZh ? 'AI 注册' : 'AI Register',
                     icon: 'sparkles',
                     tone: 'active',
                     tooltip: isZh ? 'AI 注册' : 'AI Register',
@@ -930,7 +940,7 @@ function safeRealPath(filePath) {
 function isDirectInvocation() {
   const entryArg = process.argv[1];
   if (!entryArg) return false;
-  return safeRealPath(entryArg) === safeRealPath(fileURLToPath(import.meta.url));
+  return isPathEqual(safeRealPath(entryArg), safeRealPath(fileURLToPath(import.meta.url)));
 }
 
 if (isDirectInvocation()) {

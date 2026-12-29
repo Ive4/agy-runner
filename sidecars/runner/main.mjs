@@ -13,6 +13,7 @@ import {
   dispatchAiTask,
 } from '../../src/core/ai-handoff.mjs';
 import {
+  isPathEqual,
   normalizeWorkspacePath,
   resolveDaemonInfoPath,
   resolveDataDir,
@@ -331,15 +332,24 @@ function openExternalUrl(rawUrl) {
   if (!checked.ok) {
     return Promise.resolve({ ok: false, error: checked.error, statusCode: 400 });
   }
-  if (process.platform !== 'darwin') {
-    return Promise.resolve({ ok: false, error: '当前系统不支持外部打开', statusCode: 501 });
+  let bin = 'xdg-open';
+  let args = [checked.href];
+  let extraOpts = {};
+  if (process.platform === 'darwin') {
+    bin = 'open';
+    args = [checked.href];
+  } else if (process.platform === 'win32') {
+    bin = 'rundll32.exe';
+    args = ['url.dll,FileProtocolHandler', checked.href];
+    extraOpts = { windowsHide: true };
   }
   return new Promise((resolve) => {
     try {
-      const child = spawn('open', [checked.href], {
+      const child = spawn(bin, args, {
         shell: false,
         detached: true,
         stdio: 'ignore',
+        ...extraOpts,
       });
       child.once('error', (error) => {
         resolve({ ok: false, error: error.message || '打开失败', statusCode: 500 });
@@ -1533,9 +1543,9 @@ function isDirectEntryInvocation() {
   const resolvedEntry = path.resolve(INITIAL_CWD, entryArg);
   const selfPath = fileURLToPath(import.meta.url);
   try {
-    return fs.realpathSync(resolvedEntry) === fs.realpathSync(selfPath);
+    return isPathEqual(fs.realpathSync(resolvedEntry), fs.realpathSync(selfPath));
   } catch {
-    return resolvedEntry === selfPath;
+    return isPathEqual(resolvedEntry, selfPath);
   }
 }
 

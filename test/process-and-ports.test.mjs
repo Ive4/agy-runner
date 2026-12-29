@@ -196,7 +196,8 @@ test('process-manager adopts same-project external process and resolves other-pr
   });
 
   // 1) Spawn wild process inside SAME project -> auto-adopt as external running
-  const sameChild = spawn(nodeBin, ['server.mjs'], {
+  const sameScriptArg = process.platform === 'win32' ? path.join(workspace, 'server.mjs') : 'server.mjs';
+  const sameChild = spawn(nodeBin, [sameScriptArg], {
     cwd: workspace,
     env: { ...process.env, PORT: String(port) },
     detached: true,
@@ -220,7 +221,8 @@ test('process-manager adopts same-project external process and resolves other-pr
   assert.equal(await probePortReady({ port, protocol: 'http', timeoutMs: 250 }), false);
 
   // 2) Spawn wild process in OTHER directory -> conflict detection & forceReleasePort takeover
-  const otherChild = spawn(nodeBin, ['server.mjs'], {
+  const otherScriptArg = process.platform === 'win32' ? path.join(otherWorkspace, 'server.mjs') : 'server.mjs';
+  const otherChild = spawn(nodeBin, [otherScriptArg], {
     cwd: otherWorkspace,
     env: { ...process.env, PORT: String(port) },
     detached: true,
