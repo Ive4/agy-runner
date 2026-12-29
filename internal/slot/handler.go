@@ -1062,7 +1062,7 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 	if portNum != nil {
 		title = fmt.Sprintf("%s :%d", baseName, *portNum)
 	}
-	icon := "commit"
+	icon := "server"
 	iconTone := ""
 	tooltip := baseName
 	actions := []model.SlotAction{}
@@ -1080,7 +1080,7 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 			actions = append(actions, model.SlotAction{
 				ID:      "open-url:" + svc.ID,
 				Label:   "",
-				Icon:    "push",
+				Icon:    "external",
 				Tone:    "info",
 				Tooltip: pickLang(isZh, "预览 "+*svc.ActiveURL, "Preview "+*svc.ActiveURL),
 			})
@@ -1088,7 +1088,7 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 		actions = append(actions, model.SlotAction{
 			ID:      "stop:" + svc.ID,
 			Label:   "",
-			Icon:    "pull",
+			Icon:    "stop",
 			Tone:    "error",
 			Tooltip: pickLang(isZh, "停止", "Stop"),
 		})
@@ -1100,7 +1100,7 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 		actions = append(actions, model.SlotAction{
 			ID:      "stop:" + svc.ID,
 			Label:   "",
-			Icon:    "pull",
+			Icon:    "stop",
 			Tone:    "neutral",
 			Tooltip: pickLang(isZh, "停止", "Stop"),
 		})
@@ -1123,7 +1123,7 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 		actions = append(actions, model.SlotAction{
 			ID:      "takeover:" + svc.ID,
 			Label:   "",
-			Icon:    "alert",
+			Icon:    "bolt",
 			Tone:    "warn",
 			Tooltip: pickLang(isZh, "接管并启动", "Takeover and start"),
 		})
@@ -1158,7 +1158,7 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 		actions = append(actions, model.SlotAction{
 			ID:      "start:" + svc.ID,
 			Label:   "",
-			Icon:    "push",
+			Icon:    "play",
 			Tone:    "active",
 			Tooltip: pickLang(isZh, "启动", "Start"),
 		})
@@ -1182,7 +1182,7 @@ func buildDeliveryRow(del model.DeliveryView, isZh bool, repoPrefix string) mode
 		baseName = del.ID
 	}
 	title := baseName
-	icon := "folder"
+	icon := "package"
 	iconTone := ""
 	tooltip := baseName
 	actions := []model.SlotAction{}
@@ -1249,7 +1249,7 @@ func buildDeliveryRow(del model.DeliveryView, isZh bool, repoPrefix string) mode
 		actions = append(actions, model.SlotAction{
 			ID:      "build:" + del.ID,
 			Label:   "",
-			Icon:    "pull",
+			Icon:    "package",
 			Tone:    "active",
 			Tooltip: pickLang(isZh, "打包", "Build"),
 		})

@@ -325,6 +325,19 @@ func TestSlotRowsAreSingleLineCompactWithAllowedIcons(t *testing.T) {
 		"alert":    true,
 		"sparkles": true,
 		"panel":    true,
+		"play":     true,
+		"stop":     true,
+		"external": true,
+		"package":  true,
+		"bolt":     true,
+		"server":   true,
+		"terminal": true,
+		"download": true,
+		"eye":      true,
+		"eye-off":  true,
+		"settings": true,
+		"sliders":  true,
+		"link":     true,
 	}
 
 	assertCompactRows := func(label string, rows []model.SlotRow) {
@@ -401,6 +414,45 @@ func TestSlotRowsAreSingleLineCompactWithAllowedIcons(t *testing.T) {
 		t.Fatalf("expected 11 rows, got %d: %+v", len(regResp.Rows), regResp.Rows)
 	}
 	assertCompactRows("registered-zh", regResp.Rows)
+
+	wantRowIcons := map[string]string{
+		"svc-running":   "check",
+		"svc-starting":  "refresh",
+		"svc-conflict":  "alert",
+		"svc-error":     "alert",
+		"svc-stopped":   "server",
+		"del-building":  "refresh",
+		"del-delivered": "check",
+		"del-error":     "alert",
+		"del-idle":      "package",
+	}
+	wantActionIcons := map[string][]string{
+		"svc-running":   {"external", "stop"},
+		"svc-starting":  {"stop"},
+		"svc-conflict":  {"bolt"},
+		"svc-error":     {"sparkles", "refresh"},
+		"svc-stopped":   {"play"},
+		"del-building":  {},
+		"del-delivered": {"folder", "refresh"},
+		"del-error":     {"sparkles", "refresh"},
+		"del-idle":      {"package"},
+	}
+	for _, row := range regResp.Rows {
+		if wantIcon, ok := wantRowIcons[row.ID]; ok && row.Icon != wantIcon {
+			t.Errorf("row %q icon = %q, want %q", row.ID, row.Icon, wantIcon)
+		}
+		if wantActs, ok := wantActionIcons[row.ID]; ok {
+			if len(row.Actions) != len(wantActs) {
+				t.Errorf("row %q action count = %d, want %d", row.ID, len(row.Actions), len(wantActs))
+				continue
+			}
+			for i, want := range wantActs {
+				if row.Actions[i].Icon != want {
+					t.Errorf("row %q action[%d] icon = %q, want %q", row.ID, i, row.Actions[i].Icon, want)
+				}
+			}
+		}
+	}
 
 	regRespEn := h.Handle(ctx, model.SlotRequest{ID: 3, Op: "render", Slot: "overview", Language: "en-US", WorkspacePath: "/ws"})
 	if !regRespEn.OK || len(regRespEn.Rows) != 11 {
