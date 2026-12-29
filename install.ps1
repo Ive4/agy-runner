@@ -12,7 +12,14 @@ if (-not (Test-Path -LiteralPath $BinDir)) {
 Write-Host "Building agy-runner.exe ..."
 Push-Location $ScriptDir
 try {
+  $hasWorkingGo = $false
   if (Get-Command go -ErrorAction SilentlyContinue) {
+    & go version *> $null
+    if ($LASTEXITCODE -eq 0) {
+      $hasWorkingGo = $true
+    }
+  }
+  if ($hasWorkingGo) {
     & go build -trimpath -ldflags="-s -w" -o $BinPath ./cmd/agy-runner
   } elseif (Get-Command mise -ErrorAction SilentlyContinue) {
     & mise exec go@1.27.4 -- go build -trimpath -ldflags="-s -w" -o $BinPath ./cmd/agy-runner

@@ -1,7 +1,7 @@
 {
   "name": "agy-runner",
   "displayName": "AGY Runner",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "AI 时代的项目级服务运行与打包交付控制台：由 AI 自动注册启动/打包/停止能力，UI 仅呈现真实可用地址、已校验交付物与一键 AI 排障自愈。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

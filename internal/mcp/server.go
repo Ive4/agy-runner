@@ -20,7 +20,7 @@ import (
 const (
 	defaultProtocolVersion = "2024-11-05"
 	serverName             = "agy-runner"
-	serverVersion          = "0.1.2"
+	serverVersion          = "0.2.0"
 )
 
 var (

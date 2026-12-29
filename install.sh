@@ -11,7 +11,7 @@ mkdir -p "${BIN_DIR}"
 echo "Building agy-runner ..."
 (
   cd "${SCRIPT_DIR}"
-  if command -v go >/dev/null 2>&1; then
+  if command -v go >/dev/null 2>&1 && go version >/dev/null 2>&1; then
     go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/agy-runner
   elif command -v mise >/dev/null 2>&1; then
     mise exec go@1.27.4 -- go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/agy-runner
