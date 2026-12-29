@@ -1,6 +1,6 @@
 {
   "name": "agy-runner",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "AI-era project runner & delivery console for Antigravity: AI auto-registers services and builds, UI shows live URLs, verified deliverables, and one-click AI self-healing.",
