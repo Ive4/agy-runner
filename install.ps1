@@ -38,10 +38,27 @@ if (-not (Test-Path -LiteralPath $TargetDir)) {
   New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 }
 
+# Clean any unlocked stale .old binaries and rename-swap an in-use agy-runner.exe
+# so Windows allows updating without killing active Antigravity MCP/sidecar processes.
+$TargetBinDir = Join-Path $TargetDir 'bin'
+$TargetBinPath = Join-Path $TargetBinDir 'agy-runner.exe'
+$MovedOldBin = $null
+if (Test-Path -LiteralPath $TargetBinDir) {
+  Get-ChildItem -LiteralPath $TargetBinDir -Filter 'agy-runner.exe.*.old' -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path -LiteralPath $TargetBinPath) {
+    $Stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $CandidateOld = Join-Path $TargetBinDir "agy-runner.exe.$Stamp.old"
+    Move-Item -LiteralPath $TargetBinPath -Destination $CandidateOld -Force
+    $MovedOldBin = $CandidateOld
+  }
+}
+
 # Sync runtime plugin payload without touching user plugin_data or dev/source files.
 # bin/agy-runner.exe IS included in the mirrored payload.
 $ExcludedDirs = @('.git', 'node_modules', 'test', '.worktrees', 'cmd', 'internal', 'src', 'mcp')
-$ExcludedFiles = @('.sidecar.pid', '.DS_Store', 'go.mod', 'go.sum', '*.go')
+$ExcludedFiles = @('.sidecar.pid', '.DS_Store', 'go.mod', 'go.sum', '*.go', 'agy-runner.exe.*.old')
 
 $RobocopyArgs = @(
   $ScriptDir,
@@ -55,7 +72,14 @@ $RobocopyArgs = @(
 & robocopy @RobocopyArgs | Out-Null
 $Code = $LASTEXITCODE
 if ($Code -ge 8) {
+  if ($MovedOldBin -and (Test-Path -LiteralPath $MovedOldBin) -and -not (Test-Path -LiteralPath $TargetBinPath)) {
+    Move-Item -LiteralPath $MovedOldBin -Destination $TargetBinPath -Force -ErrorAction SilentlyContinue
+  }
   throw "robocopy failed with exit code $Code while syncing to $TargetDir"
+}
+
+if ($MovedOldBin -and (Test-Path -LiteralPath $MovedOldBin)) {
+  Remove-Item -LiteralPath $MovedOldBin -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host 'Installed agy-runner successfully.'
