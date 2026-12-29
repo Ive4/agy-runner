@@ -1,0 +1,3927 @@
+<!doctype html>
+<html lang="zh-CN" data-standalone="true" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AGY Runner · 多仓库紧凑原型</title>
+  <style>
+    /* Exact design tokens mirrored from sidecars/runner/public/styles.css */
+    html[data-standalone="true"] {
+      --background: #101216;
+      --surface-canvas: #0b0d10;
+      --card: #171a20;
+      --sidebar: #14171c;
+      --border: rgba(255, 255, 255, 0.08);
+      --card-border: rgba(255, 255, 255, 0.1);
+      --foreground: #f1f3f5;
+      --muted-foreground: #949ba6;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --secondary: rgba(255, 255, 255, 0.07);
+      --secondary-foreground: #e6e9ef;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --error: #ef4444;
+      color-scheme: dark;
+    }
+
+    html[data-standalone="true"][data-theme="light"] {
+      --background: #f6f7f9;
+      --surface-canvas: #ebedf2;
+      --card: #ffffff;
+      --sidebar: #f0f2f5;
+      --border: rgba(15, 23, 42, 0.09);
+      --card-border: rgba(15, 23, 42, 0.11);
+      --foreground: #14171f;
+      --muted-foreground: #647084;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: rgba(15, 23, 42, 0.06);
+      --secondary-foreground: #1e2430;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+      color-scheme: light;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--surface-canvas);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", sans-serif;
+      font-size: 12.5px;
+      line-height: 1.35;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 11.5px;
+      line-height: 1;
+      color: inherit;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    button:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 1px;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Prototype top control bar */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 12px;
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .proto-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .proto-ai-row {
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+      justify-content: flex-start;
+      gap: 6px;
+    }
+
+    .proto-ai-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--primary);
+      white-space: nowrap;
+      margin-right: 2px;
+    }
+
+    .proto-ai-chip {
+      border: 1px solid color-mix(in srgb, var(--primary) 32%, var(--border));
+      background: color-mix(in srgb, var(--primary) 9%, transparent);
+      color: var(--foreground);
+      border-radius: 999px;
+      padding: 3.5px 9px;
+      font-size: 11px;
+      white-space: nowrap;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .proto-ai-chip:hover {
+      background: color-mix(in srgb, var(--primary) 18%, transparent);
+      border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+    }
+
+    .proto-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .proto-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--foreground);
+      padding-right: 7px;
+      border-right: 1px solid var(--border);
+      margin-right: 2px;
+    }
+
+    .proto-divider {
+      width: 1px;
+      height: 14px;
+      background: var(--border);
+      margin: 0 2px;
+    }
+
+    .demo-pill {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted-foreground);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    .demo-pill:hover {
+      background: var(--secondary);
+      color: var(--foreground);
+    }
+
+    .demo-pill.is-active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+    }
+
+    /* Stage */
+    .stage {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 24px;
+      padding: 20px 16px 48px;
+      flex-wrap: wrap;
+    }
+
+    .surface-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .surface-wrap[hidden] {
+      display: none;
+    }
+
+    .surface-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px;
+      font-size: 11.5px;
+      color: var(--muted-foreground);
+    }
+
+    /* Compact Sidecar frame (320px default / 380px wide) */
+    .sidecar-frame {
+      position: relative;
+      width: 320px;
+      max-width: calc(100vw - 24px);
+      min-height: 520px;
+      display: flex;
+      flex-direction: column;
+      background: var(--background);
+      border: 1px solid var(--card-border);
+      border-radius: 11px;
+      overflow: hidden;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+      transition: width 160ms ease;
+    }
+
+    .sidecar-frame.is-wide {
+      width: 380px;
+    }
+
+    html[data-theme="light"] .sidecar-frame,
+    html[data-theme="light"] .powertools-card {
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.08);
+    }
+
+    /* Header (single 38px row) */
+    .app-header {
+      height: 38px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 8px 0 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--background);
+      flex-shrink: 0;
+    }
+
+    .header-identity {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .project-name {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .branch-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1.5px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      color: var(--muted-foreground);
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+      max-width: 116px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 0;
+    }
+
+    .branch-badge .icon {
+      width: 10px;
+      height: 10px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    /* Ultra-thin 28px control strip */
+    .control-strip {
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--sidebar);
+      flex-shrink: 0;
+    }
+
+    .control-strip[hidden] {
+      display: none;
+    }
+
+    .strip-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .strip-chip:hover {
+      color: var(--foreground);
+      background: var(--secondary);
+    }
+
+    .strip-chip.is-active {
+      background: color-mix(in srgb, var(--success) 14%, transparent);
+      border-color: color-mix(in srgb, var(--success) 42%, transparent);
+      color: var(--success);
+    }
+
+    .strip-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    /* Compact visibility popover anchored below header */
+    .popover-backdrop {
+      position: absolute;
+      inset: 38px 0 0 0;
+      z-index: 20;
+      background: rgba(0, 0, 0, 0.36);
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-end;
+      padding: 6px;
+    }
+
+    .popover-backdrop[hidden] {
+      display: none;
+    }
+
+    .visibility-popover {
+      width: 100%;
+      max-height: 280px;
+      display: flex;
+      flex-direction: column;
+      border-radius: 9px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+      overflow: hidden;
+    }
+
+    .popover-header {
+      height: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 6px 0 9px;
+      border-bottom: 1px solid var(--border);
+      background: var(--sidebar);
+      flex-shrink: 0;
+    }
+
+    .popover-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--foreground);
+      white-space: nowrap;
+    }
+
+    .popover-quick {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .popover-list {
+      overflow-y: auto;
+      padding: 3px 0;
+      flex: 1 1 auto;
+    }
+
+    .pop-repo-block + .pop-repo-block {
+      border-top: 1px solid var(--border);
+    }
+
+    .pop-repo-row {
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      padding: 0 6px 0 8px;
+      min-width: 0;
+    }
+
+    .pop-repo-row:hover {
+      background: var(--secondary);
+    }
+
+    .pop-repo-main {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .pop-repo-name {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .pop-repo-name.is-hidden {
+      color: var(--muted-foreground);
+    }
+
+    .pop-repo-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .solo-link {
+      height: 19px;
+      padding: 0 5px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 10.5px;
+      opacity: 0.72;
+    }
+
+    .pop-repo-row:hover .solo-link,
+    .solo-link:focus-visible {
+      opacity: 1;
+      color: var(--primary);
+      background: color-mix(in srgb, var(--primary) 12%, transparent);
+    }
+
+    .pop-subitems {
+      background: var(--background);
+      border-top: 1px solid var(--border);
+    }
+
+    .pop-sub-row {
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 8px 0 26px;
+      min-width: 0;
+    }
+
+    .pop-sub-main {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .pop-sub-name {
+      font-size: 11px;
+      color: var(--foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pop-sub-name.is-hidden {
+      color: var(--muted-foreground);
+      text-decoration: line-through;
+    }
+
+    .vis-check {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 3.5px;
+      border: 1px solid var(--card-border);
+      background: var(--background);
+      color: var(--primary-foreground);
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .vis-check.is-checked {
+      background: var(--primary);
+      border-color: var(--primary);
+    }
+
+    .vis-check .icon {
+      width: 9.5px;
+      height: 9.5px;
+    }
+
+    .bolt-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 10px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .bolt-toggle .icon {
+      width: 10px;
+      height: 10px;
+    }
+
+    .bolt-toggle.is-on {
+      border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+      background: color-mix(in srgb, var(--primary) 12%, transparent);
+      color: var(--primary);
+    }
+
+    /* Main content */
+    .app-content {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 8px;
+      min-width: 0;
+      overflow-x: hidden;
+    }
+
+    /* Single-layer compact Repo Group (no nested boxes!) */
+    .repo-group {
+      border-radius: 8px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .repo-group.is-error {
+      border-color: color-mix(in srgb, var(--error) 38%, var(--card-border));
+    }
+
+    .repo-group.is-conflict {
+      border-color: color-mix(in srgb, var(--warning) 38%, var(--card-border));
+    }
+
+    .repo-header {
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 0 5px 0 6px;
+      background: var(--sidebar);
+      cursor: pointer;
+      user-select: none;
+      min-width: 0;
+    }
+
+    .repo-header:hover {
+      background: color-mix(in srgb, var(--foreground) 4%, var(--sidebar));
+    }
+
+    .repo-header-main {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .repo-chevron {
+      width: 13px;
+      height: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted-foreground);
+      flex-shrink: 0;
+    }
+
+    .repo-chevron .icon {
+      width: 12px;
+      height: 12px;
+    }
+
+    .repo-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .repo-count {
+      font-size: 11px;
+      color: var(--muted-foreground);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .repo-count.is-running {
+      color: var(--success);
+    }
+
+    .repo-count.is-conflict {
+      color: var(--warning);
+    }
+
+    .repo-count.is-error {
+      color: var(--error);
+    }
+
+    .repo-header-controls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .repo-hide-btn {
+      opacity: 0.42;
+      transition: opacity 120ms ease;
+    }
+
+    .repo-header:hover .repo-hide-btn,
+    .repo-hide-btn:focus-visible {
+      opacity: 1;
+    }
+
+    /* Inline single chip inside collapsed 32px header, or tight strip for 2+ chips */
+    .micro-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 2.5px;
+      height: 19px;
+      padding: 0 5.5px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      font-size: 10.5px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+      max-width: 108px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .micro-chip:hover {
+      border-color: var(--primary);
+    }
+
+    .micro-chip.is-running {
+      border-color: color-mix(in srgb, var(--success) 38%, transparent);
+      background: color-mix(in srgb, var(--success) 10%, transparent);
+      color: var(--success);
+    }
+
+    .micro-chip.is-conflict {
+      border-color: color-mix(in srgb, var(--warning) 44%, transparent);
+      background: color-mix(in srgb, var(--warning) 12%, transparent);
+      color: var(--warning);
+    }
+
+    .micro-chip.is-error {
+      border-color: color-mix(in srgb, var(--error) 44%, transparent);
+      background: color-mix(in srgb, var(--error) 12%, transparent);
+      color: var(--error);
+    }
+
+    .micro-chip .icon {
+      width: 9.5px;
+      height: 9.5px;
+    }
+
+    .repo-collapsed-strip {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 8px 6px 24px;
+      border-top: 1px solid var(--border);
+      background: var(--background);
+      flex-wrap: wrap;
+    }
+
+    /* Hairline-divided single-row items inside repo group */
+    .repo-body {
+      display: flex;
+      flex-direction: column;
+      background: var(--card);
+    }
+
+    .item-row {
+      min-height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px 4px 10px;
+      border-top: 1px solid var(--border);
+      min-width: 0;
+    }
+
+    .item-row:hover {
+      background: color-mix(in srgb, var(--foreground) 3%, transparent);
+    }
+
+    .item-row.is-flat {
+      border-top: 0;
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      background: var(--card);
+      padding: 5px 7px 5px 10px;
+    }
+
+    .item-row.is-flat.is-running,
+    .item-row.is-flat.is-delivered {
+      border-color: color-mix(in srgb, var(--success) 32%, var(--card-border));
+    }
+
+    .item-main {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .item-name {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .item-meta {
+      font-size: 11px;
+      color: var(--muted-foreground);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .item-meta.is-manual {
+      font-size: 10px;
+      opacity: 0.72;
+    }
+
+    .item-meta.is-error {
+      color: var(--error);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex-shrink: 1;
+    }
+
+    .item-meta.is-conflict {
+      color: var(--warning);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex-shrink: 1;
+    }
+
+    .port-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      height: 20px;
+      padding: 0 5px;
+      border: 0;
+      border-radius: 4px;
+      background: var(--secondary);
+      color: var(--success);
+      font-size: 11px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .port-link:hover {
+      background: color-mix(in srgb, var(--success) 16%, transparent);
+    }
+
+    .port-link.is-drifted {
+      color: var(--warning);
+      background: color-mix(in srgb, var(--warning) 13%, transparent);
+    }
+
+    .port-link .icon {
+      width: 9.5px;
+      height: 9.5px;
+    }
+
+    .item-controls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .item-row .item-controls .btn-icon {
+      width: 20px;
+      height: 20px;
+    }
+
+    .item-settings-btn {
+      opacity: 0.42;
+      transition: opacity 120ms ease;
+    }
+
+    .item-row:hover .item-settings-btn,
+    .item-settings-btn:focus-visible {
+      opacity: 1;
+    }
+
+    .delivery-icon {
+      width: 12px;
+      height: 12px;
+      color: var(--muted-foreground);
+      flex-shrink: 0;
+    }
+
+    /* Status dots */
+    .status-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--muted-foreground);
+    }
+
+    .status-dot.is-stopped,
+    .status-dot.is-idle {
+      opacity: 0.42;
+    }
+
+    .status-dot.is-starting,
+    .status-dot.is-building {
+      background: var(--primary);
+      animation: agy-pulse 1.1s ease-in-out infinite;
+    }
+
+    .status-dot.is-running,
+    .status-dot.is-delivered {
+      background: var(--success);
+    }
+
+    .status-dot.is-conflict {
+      background: var(--warning);
+    }
+
+    .status-dot.is-error {
+      background: var(--error);
+    }
+
+    @keyframes agy-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    .status-text {
+      font-size: 11px;
+      color: var(--primary);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* Single-repo flat section */
+    .flat-section {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .flat-section + .flat-section {
+      margin-top: 4px;
+    }
+
+    .flat-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 2px;
+      min-height: 20px;
+    }
+
+    .flat-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted-foreground);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Quiet bottom hidden-repos strip (replaces top amber alert banner) */
+    .hidden-strip {
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 6px 0 9px;
+      margin-top: auto;
+      border-radius: 7px;
+      border: 1px dashed var(--card-border);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .hidden-strip:hover {
+      background: var(--secondary);
+      color: var(--foreground);
+    }
+
+    .hidden-strip-main {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    .hidden-running-tag {
+      color: var(--warning);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    /* Compact Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--secondary-foreground);
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--foreground) 11%, var(--secondary));
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary);
+      filter: brightness(1.08);
+    }
+
+    .btn-warning {
+      background: color-mix(in srgb, var(--warning) 15%, transparent);
+      border-color: color-mix(in srgb, var(--warning) 44%, transparent);
+      color: var(--warning);
+    }
+
+    .btn-warning:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--warning) 24%, transparent);
+    }
+
+    .btn-danger-ghost {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--error);
+    }
+
+    .btn-danger-ghost:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--error) 12%, transparent);
+      border-color: color-mix(in srgb, var(--error) 36%, transparent);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted-foreground);
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      color: var(--foreground);
+      background: var(--secondary);
+    }
+
+    .btn-icon {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+    }
+
+    .btn-link {
+      height: 20px;
+      padding: 0 5px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 11px;
+    }
+
+    .btn-link:hover:not(:disabled) {
+      color: var(--foreground);
+      background: var(--secondary);
+    }
+
+    .icon {
+      width: 12px;
+      height: 12px;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .empty-state {
+      padding: 24px 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      border: 1px dashed var(--card-border);
+      border-radius: 8px;
+      text-align: center;
+      color: var(--muted-foreground);
+      font-size: 12px;
+    }
+
+    /* Global footer drawer */
+    .global-footer {
+      border-top: 1px solid var(--border);
+      background: var(--sidebar);
+      flex-shrink: 0;
+    }
+
+    .global-footer[hidden] {
+      display: none;
+    }
+
+    .footer-toggle {
+      width: 100%;
+      height: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      border: 0;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 11px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .footer-toggle:hover {
+      background: var(--secondary);
+      color: var(--foreground);
+    }
+
+    .footer-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .footer-drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 0 8px 8px;
+    }
+
+    .global-row {
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 6px 0 8px;
+      border-radius: 6px;
+      background: var(--card);
+      border: 1px solid var(--border);
+    }
+
+    .global-row-info {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      font-size: 11px;
+    }
+
+    .global-row-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Compact Powertools right overview card (272px) */
+    .powertools-card {
+      width: 272px;
+      max-width: calc(100vw - 24px);
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      overflow: hidden;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+    }
+
+    .pt-header {
+      height: 34px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 8px 0 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--sidebar);
+    }
+
+    .pt-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .pt-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--foreground);
+      white-space: nowrap;
+    }
+
+    .pt-badge {
+      padding: 1px 5px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+      background: var(--secondary);
+      color: var(--muted-foreground);
+      white-space: nowrap;
+    }
+
+    .pt-badge.is-ok {
+      background: color-mix(in srgb, var(--success) 16%, transparent);
+      color: var(--success);
+    }
+
+    .pt-badge.is-warning {
+      background: color-mix(in srgb, var(--warning) 16%, transparent);
+      color: var(--warning);
+    }
+
+    .pt-badge.is-critical {
+      background: color-mix(in srgb, var(--error) 16%, transparent);
+      color: var(--error);
+    }
+
+    .pt-filter {
+      display: inline-flex;
+      align-items: center;
+      height: 19px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--background);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .pt-filter-btn {
+      height: 100%;
+      padding: 0 6px;
+      border: 0;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 10.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+
+    .pt-filter-btn + .pt-filter-btn {
+      border-left: 1px solid var(--border);
+    }
+
+    .pt-filter-btn:hover {
+      color: var(--foreground);
+      background: var(--secondary);
+    }
+
+    .pt-filter-btn.is-active {
+      color: var(--primary);
+      background: color-mix(in srgb, var(--primary) 15%, transparent);
+    }
+
+    .pt-body {
+      display: flex;
+      flex-direction: column;
+      padding: 4px 6px;
+      gap: 1px;
+    }
+
+    .pt-group-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 4px 2px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--muted-foreground);
+    }
+
+    .pt-group-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pt-row {
+      height: 26px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 0 4px;
+      border-radius: 5px;
+      min-width: 0;
+    }
+
+    .pt-row:hover {
+      background: var(--secondary);
+    }
+
+    .pt-row-main {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .pt-row-title {
+      font-size: 11.5px;
+      color: var(--foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pt-row-actions {
+      display: flex;
+      align-items: center;
+      gap: 1px;
+      flex-shrink: 0;
+    }
+
+    .pt-hidden-footer {
+      width: 100%;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      border: 0;
+      border-top: 1px solid var(--border);
+      background: var(--sidebar);
+      color: var(--muted-foreground);
+      font-size: 11px;
+    }
+
+    .pt-hidden-footer:hover {
+      color: var(--foreground);
+      background: var(--secondary);
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(0, 0, 0, 0.56);
+      z-index: 40;
+    }
+
+    .modal-backdrop[hidden] {
+      display: none;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 440px;
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .modal-body {
+      padding: 12px;
+    }
+
+    .modal-prompt {
+      margin: 0;
+      padding: 10px;
+      border-radius: 7px;
+      background: var(--background);
+      border: 1px solid var(--border);
+      color: var(--foreground);
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 11.5px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow: auto;
+    }
+
+    .modal-footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      padding: 9px 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .modal-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .modal-repo-badge {
+      padding: 1.5px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      color: var(--muted-foreground);
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    /* Compact item settings form */
+    .form-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .form-row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .form-label {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+    }
+
+    .form-input,
+    .form-textarea,
+    .form-select {
+      width: 100%;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--foreground);
+      font-family: inherit;
+      font-size: 12px;
+      padding: 6px 8px;
+      outline: none;
+    }
+
+    .form-input,
+    .form-select {
+      height: 30px;
+    }
+
+    .form-textarea {
+      min-height: 52px;
+      resize: vertical;
+      line-height: 1.4;
+    }
+
+    .form-mono {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 11.5px;
+    }
+
+    .form-input:focus-visible,
+    .form-textarea:focus-visible,
+    .form-select:focus-visible {
+      border-color: var(--primary);
+      outline: 2px solid color-mix(in srgb, var(--primary) 28%, transparent);
+      outline-offset: 0;
+    }
+
+    .form-check-row {
+      height: 30px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--background);
+      font-size: 12px;
+      color: var(--foreground);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .form-check-row input {
+      margin: 0;
+      accent-color: var(--primary);
+    }
+
+    .form-hint {
+      margin: 2px 0 0;
+      font-size: 11px;
+      color: var(--muted-foreground);
+    }
+
+    /* Toast with optional undo */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 11px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      color: var(--foreground);
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      z-index: 60;
+      max-width: calc(100vw - 24px);
+    }
+
+    .toast[hidden] {
+      display: none;
+    }
+
+    .toast-undo {
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+      background: color-mix(in srgb, var(--primary) 14%, transparent);
+      color: var(--primary);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <header id="proto-bar" class="proto-bar"></header>
+
+  <main id="stage" class="stage">
+    <div id="sidecar-wrap" class="surface-wrap">
+      <div class="surface-label">
+        <span>Sidecar 辅栏面板</span>
+        <span id="sidecar-width-label" class="tabular">320px</span>
+      </div>
+      <div id="sidecar-frame" class="sidecar-frame">
+        <header id="header" class="app-header"></header>
+        <div id="control-strip" class="control-strip" hidden></div>
+        <div id="content" class="app-content"></div>
+        <footer id="global-footer" class="global-footer" hidden></footer>
+        <div id="popover-backdrop" class="popover-backdrop" hidden>
+          <div id="visibility-popover" class="visibility-popover" role="dialog" aria-label="仓库显隐"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="powertools-wrap" class="surface-wrap">
+      <div class="surface-label">
+        <span>Powertools 概览卡</span>
+        <span class="tabular">272px · 实时同步</span>
+      </div>
+      <div id="powertools-card" class="powertools-card"></div>
+    </div>
+  </main>
+
+  <div id="modal-root" class="modal-backdrop" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script>
+  (() => {
+    'use strict';
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+
+    const ICON_PATHS = {
+      play: ['M7 5v14l11-7z'],
+      stop: ['M6 6h12v12H6z'],
+      refresh: ['M21 12a9 9 0 1 1-2.64-6.36', 'M21 3v6h-6'],
+      eyeOff: ['M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-10-8-10-8a18.45 18.45 0 0 1 5.06-5.94', 'M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19', 'm2 2 20 20'],
+      external: ['M14 5h5v5', 'M10 14 19 5'],
+      copy: ['M9 9h10v10H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
+      package: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M12 12l8-4.5', 'M12 12v9', 'M12 12L4 7.5'],
+      download: ['M12 3v12', 'm7 10 5 5 5-5', 'M5 20h14'],
+      folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
+      bolt: ['M13 2 4 14h7l-1 8 10-12h-7z'],
+      sparkles: ['M12 3l1.7 5.1L19 10l-5.3 1.9L12 17l-1.7-5.1L5 10l5.3-1.9z'],
+      branch: ['M6 5a2 2 0 1 0 0 .01', 'M18 5a2 2 0 1 0 0 .01', 'M6 19a2 2 0 1 0 0 .01', 'M6 7v10', 'M18 7c0 4-6 3-12 8'],
+      check: ['M5 12.5 9.5 17 19 7.5'],
+      chevronDown: ['m6 9 6 6 6-6'],
+      chevronUp: ['m18 15-6-6-6 6'],
+      chevronRight: ['m9 18 6-6-6-6'],
+      close: ['M18 6 6 18', 'm6 6 12 12'],
+      panel: ['M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z', 'M14 5v14'],
+      sliders: ['M4 7h10', 'M18 7h2', 'M4 17h4', 'M12 17h8', 'M14 5v4', 'M8 15v4'],
+      settings: [
+        'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+        'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
+      ],
+      collapseAll: ['m7 8 5-4 5 4', 'm7 16 5 4 5-4'],
+      expandAll: ['m7 10 5 4 5-4', 'm7 14 5-4 5 4'],
+      layers: ['m12 2 9 5-9 5-9-5 9-5z', 'm3 12 9 5 9-5', 'm3 17 9 5 9-5'],
+    };
+
+    const SCENARIOS = [
+      { id: 'multi-daily', label: '日常多仓' },
+      { id: 'multi-issues', label: '异常与冲突' },
+      { id: 'multi-many', label: '6仓密集' },
+      { id: 'single-repo', label: '单仓兼容' },
+    ];
+
+    function itemKey(repoId, itemId) {
+      return `${repoId}:${itemId}`;
+    }
+
+    function svc(overrides) {
+      const repo = overrides.repo || '';
+      return {
+        cwd: repo && repo !== 'studio-app' ? repo : '.',
+        protocol: 'http',
+        stopCommand: '',
+        expectedPort: null,
+        status: 'stopped',
+        activePort: null,
+        activeUrl: null,
+        driftedFromPort: null,
+        conflictOwner: null,
+        errorSummary: null,
+        autoStart: true,
+        ...overrides,
+      };
+    }
+
+    function del(overrides) {
+      const repo = overrides.repo || '';
+      const isDmg = String(overrides.id || '').includes('dmg');
+      return {
+        cwd: repo && repo !== 'studio-app' ? repo : '.',
+        artifactPatterns: isDmg ? ['dist/*.dmg'] : ['dist/**'],
+        status: 'idle',
+        artifact: null,
+        postActions: [],
+        errorSummary: null,
+        ...overrides,
+      };
+    }
+
+    function buildScenarios() {
+      return {
+        'multi-daily': {
+          displayName: 'acme-platform',
+          workspacePath: '/Users/demo/acme-platform',
+          repos: [
+            { id: 'web-client', name: 'web-client', branch: 'feat/nav-refresh' },
+            { id: 'api-gateway', name: 'api-gateway', branch: 'main' },
+            { id: 'desktop-app', name: 'desktop-app', branch: 'release/0.9' },
+            { id: 'admin-portal', name: 'admin-portal', branch: 'main' },
+            { id: 'docs-site', name: 'docs-site', branch: 'chore/guides' },
+          ],
+          services: [
+            svc({
+              id: 'vite-web',
+              repo: 'web-client',
+              name: 'Web 前端',
+              command: 'pnpm dev',
+              expectedPort: 5173,
+              status: 'running',
+              activePort: 5174,
+              activeUrl: 'http://localhost:5174',
+              driftedFromPort: 5173,
+            }),
+            svc({
+              id: 'storybook',
+              repo: 'web-client',
+              name: 'Storybook',
+              command: 'pnpm storybook',
+              expectedPort: 6006,
+              autoStart: false,
+            }),
+            svc({
+              id: 'gateway',
+              repo: 'api-gateway',
+              name: 'API 网关',
+              command: 'pnpm start:dev',
+              expectedPort: 3000,
+              status: 'running',
+              activePort: 3000,
+              activeUrl: 'http://localhost:3000',
+            }),
+            svc({
+              id: 'worker',
+              repo: 'api-gateway',
+              name: 'Worker',
+              command: 'pnpm worker:dev',
+              expectedPort: 3001,
+            }),
+            svc({
+              id: 'admin-web',
+              repo: 'admin-portal',
+              name: '管理后台',
+              command: 'pnpm dev',
+              expectedPort: 5180,
+            }),
+            svc({
+              id: 'docs-dev',
+              repo: 'docs-site',
+              name: '文档站',
+              command: 'pnpm docs:dev',
+              expectedPort: 4321,
+              status: 'running',
+              activePort: 4321,
+              activeUrl: 'http://localhost:4321',
+            }),
+          ],
+          deliveries: [
+            del({
+              id: 'web-dist',
+              repo: 'web-client',
+              name: '静态站',
+              command: 'pnpm build',
+              postActions: [{ id: 'preview', label: '预览', kind: 'preview_static' }],
+            }),
+            del({
+              id: 'dmg',
+              repo: 'desktop-app',
+              name: '桌面端 DMG',
+              command: 'pnpm build:dmg',
+              status: 'delivered',
+              artifact: { name: 'Acme-0.9.0.dmg', sizeFormatted: '38.4M' },
+              postActions: [{ id: 'install', label: '安装', kind: 'install_macos_app' }],
+            }),
+          ],
+          otherRunning: [
+            { projectName: 'marketing', serviceName: 'Astro', activePort: 4322 },
+            { projectName: 'billing-api', serviceName: 'API', activePort: 8787 },
+          ],
+          prefs: {
+            collapsedRepos: ['desktop-app'],
+            hiddenRepos: ['admin-portal', 'docs-site'],
+            hiddenItems: [],
+            startupExcludedItems: ['web-client:storybook'],
+          },
+        },
+        'multi-issues': {
+          displayName: 'acme-platform',
+          workspacePath: '/Users/demo/acme-platform',
+          repos: [
+            { id: 'web-client', name: 'web-client', branch: 'main' },
+            { id: 'api-gateway', name: 'api-gateway', branch: 'fix/healthcheck' },
+            { id: 'search-svc', name: 'search-svc', branch: 'feat/ranking' },
+            { id: 'desktop-app', name: 'desktop-app', branch: 'main' },
+          ],
+          services: [
+            svc({
+              id: 'vite-web',
+              repo: 'web-client',
+              name: 'Web 前端',
+              command: 'pnpm dev',
+              expectedPort: 5173,
+              status: 'running',
+              activePort: 5173,
+              activeUrl: 'http://localhost:5173',
+            }),
+            svc({
+              id: 'gateway',
+              repo: 'api-gateway',
+              name: 'API 服务',
+              command: 'node src/server.mjs',
+              expectedPort: 3000,
+              status: 'error',
+              errorSummary: '探针超时',
+            }),
+            svc({
+              id: 'search-api',
+              repo: 'search-svc',
+              name: '搜索服务',
+              command: 'cargo run',
+              expectedPort: 8080,
+              status: 'conflict',
+              conflictOwner: 'node',
+            }),
+            svc({
+              id: 'electron',
+              repo: 'desktop-app',
+              name: '桌面开发壳',
+              command: 'pnpm dev',
+              expectedPort: 5190,
+            }),
+          ],
+          deliveries: [
+            del({
+              id: 'dmg',
+              repo: 'desktop-app',
+              name: '桌面 DMG',
+              command: 'pnpm build:dmg',
+              status: 'error',
+              errorSummary: '未产出新文件',
+              postActions: [{ id: 'install', label: '安装', kind: 'install_macos_app' }],
+            }),
+          ],
+          otherRunning: [],
+          prefs: {
+            collapsedRepos: ['api-gateway', 'search-svc'],
+            hiddenRepos: [],
+            hiddenItems: [],
+            startupExcludedItems: [],
+          },
+        },
+        'multi-many': {
+          displayName: 'commerce-suite',
+          workspacePath: '/Users/demo/commerce-suite',
+          repos: [
+            { id: 'storefront', name: 'storefront', branch: 'main' },
+            { id: 'checkout-api', name: 'checkout-api', branch: 'feat/coupon' },
+            { id: 'search-svc', name: 'search-svc', branch: 'main' },
+            { id: 'mock-pay', name: 'mock-pay', branch: 'sandbox' },
+            { id: 'desktop-pos', name: 'desktop-pos', branch: 'release/2.1' },
+            { id: 'admin-crm', name: 'admin-crm', branch: 'main' },
+          ],
+          services: [
+            svc({
+              id: 'web',
+              repo: 'storefront',
+              name: '商城前端',
+              command: 'pnpm dev',
+              expectedPort: 3000,
+              status: 'running',
+              activePort: 3000,
+              activeUrl: 'http://localhost:3000',
+            }),
+            svc({
+              id: 'api',
+              repo: 'checkout-api',
+              name: '结算 API',
+              command: 'pnpm dev',
+              expectedPort: 8001,
+              status: 'running',
+              activePort: 8001,
+              activeUrl: 'http://localhost:8001',
+            }),
+            svc({
+              id: 'idx',
+              repo: 'search-svc',
+              name: '索引器',
+              command: 'cargo run',
+              expectedPort: 7700,
+              status: 'running',
+              activePort: 7700,
+              activeUrl: 'http://localhost:7700',
+            }),
+            svc({
+              id: 'search-http',
+              repo: 'search-svc',
+              name: '搜索网关',
+              command: 'pnpm dev',
+              expectedPort: 7701,
+              status: 'running',
+              activePort: 7701,
+              activeUrl: 'http://localhost:7701',
+            }),
+            svc({
+              id: 'mock',
+              repo: 'mock-pay',
+              name: '模拟支付',
+              command: 'node mock.mjs',
+              expectedPort: 9090,
+            }),
+            svc({
+              id: 'pos-dev',
+              repo: 'desktop-pos',
+              name: 'POS 客户端',
+              command: 'pnpm dev',
+              expectedPort: 5200,
+            }),
+            svc({
+              id: 'crm',
+              repo: 'admin-crm',
+              name: 'CRM 后台',
+              command: 'pnpm dev',
+              expectedPort: 5181,
+            }),
+          ],
+          deliveries: [
+            del({
+              id: 'pos-dmg',
+              repo: 'desktop-pos',
+              name: 'POS DMG',
+              command: 'pnpm build:dmg',
+              status: 'delivered',
+              artifact: { name: 'POS-2.1.0.dmg', sizeFormatted: '42.1M' },
+              postActions: [{ id: 'install', label: '安装', kind: 'install_macos_app' }],
+            }),
+          ],
+          otherRunning: [],
+          prefs: {
+            collapsedRepos: ['storefront', 'checkout-api', 'search-svc', 'mock-pay', 'desktop-pos'],
+            hiddenRepos: ['admin-crm'],
+            hiddenItems: [],
+            startupExcludedItems: ['mock-pay:mock'],
+          },
+        },
+        'single-repo': {
+          displayName: 'studio-app',
+          workspacePath: '/Users/demo/studio-app',
+          repos: [{ id: 'studio-app', name: 'studio-app', branch: 'main' }],
+          services: [
+            svc({
+              id: 'web',
+              repo: 'studio-app',
+              name: 'Web 前端',
+              command: 'pnpm dev',
+              expectedPort: 5173,
+              status: 'running',
+              activePort: 5174,
+              activeUrl: 'http://localhost:5174',
+              driftedFromPort: 5173,
+            }),
+            svc({
+              id: 'api',
+              repo: 'studio-app',
+              name: 'API 服务',
+              command: 'node src/server.mjs',
+              expectedPort: 3000,
+            }),
+          ],
+          deliveries: [
+            del({
+              id: 'dmg',
+              repo: 'studio-app',
+              name: '桌面 DMG',
+              command: 'pnpm build:dmg',
+              status: 'delivered',
+              artifact: { name: 'StudioApp-0.1.0.dmg', sizeFormatted: '38.4M' },
+              postActions: [{ id: 'install', label: '安装', kind: 'install_macos_app' }],
+            }),
+            del({
+              id: 'site',
+              repo: 'studio-app',
+              name: '静态站',
+              command: 'pnpm build',
+              postActions: [{ id: 'preview', label: '预览', kind: 'preview_static' }],
+            }),
+          ],
+          otherRunning: [],
+          prefs: {
+            collapsedRepos: [],
+            hiddenRepos: [],
+            hiddenItems: [],
+            startupExcludedItems: [],
+          },
+        },
+      };
+    }
+
+    const fixtures = buildScenarios();
+    const timers = new Set();
+
+    const ui = {
+      scenarioId: 'multi-daily',
+      layout: 'both', // 'both' | 'sidecar' | 'powertools'
+      wide: false,
+      theme: 'dark',
+      onlyRunning: false,
+      ptFilter: null, // null (all) | 'service' | 'delivery'
+      popoverOpen: false,
+      popoverExpandedRepos: new Set(),
+      footerExpanded: false,
+      modal: null,
+    };
+
+    const el = {
+      protoBar: document.getElementById('proto-bar'),
+      sidecarWrap: document.getElementById('sidecar-wrap'),
+      sidecarWidthLabel: document.getElementById('sidecar-width-label'),
+      sidecarFrame: document.getElementById('sidecar-frame'),
+      header: document.getElementById('header'),
+      controlStrip: document.getElementById('control-strip'),
+      content: document.getElementById('content'),
+      globalFooter: document.getElementById('global-footer'),
+      popoverBackdrop: document.getElementById('popover-backdrop'),
+      visibilityPopover: document.getElementById('visibility-popover'),
+      powertoolsWrap: document.getElementById('powertools-wrap'),
+      powertoolsCard: document.getElementById('powertools-card'),
+      modalRoot: document.getElementById('modal-root'),
+      toast: document.getElementById('toast'),
+    };
+
+    let toastTimer = null;
+
+    function h(tag, props = null, children = []) {
+      const node = document.createElement(tag);
+      if (props) {
+        for (const [key, value] of Object.entries(props)) {
+          if (value === undefined || value === null || value === false) continue;
+          if (key === 'className') node.className = value;
+          else if (key === 'text') node.textContent = value;
+          else if (key === 'title') node.title = value;
+          else if (key === 'disabled') node.disabled = Boolean(value);
+          else if (key === 'hidden') node.hidden = Boolean(value);
+          else if (key === 'value') node.value = value;
+          else if (key === 'checked') node.checked = Boolean(value);
+          else if (key === 'onClick') node.addEventListener('click', value);
+          else if (key === 'onInput') node.addEventListener('input', value);
+          else if (key === 'onChange') node.addEventListener('change', value);
+          else node.setAttribute(key, String(value));
+        }
+      }
+      for (const child of children) {
+        if (child === null || child === undefined || child === false) continue;
+        node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+      }
+      return node;
+    }
+
+    function icon(name, extraClass = '') {
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('class', extraClass ? `icon ${extraClass}` : 'icon');
+      svg.setAttribute('aria-hidden', 'true');
+      for (const d of (ICON_PATHS[name] || [])) {
+        const p = document.createElementNS(SVG_NS, 'path');
+        p.setAttribute('d', d);
+        svg.appendChild(p);
+      }
+      return svg;
+    }
+
+    function showToast(message, options = {}) {
+      clearTimeout(toastTimer);
+      const nodes = [h('span', { text: message })];
+      if (options.undoLabel && typeof options.onUndo === 'function') {
+        nodes.push(
+          h('button', {
+            type: 'button',
+            className: 'toast-undo',
+            text: options.undoLabel,
+            onClick: () => {
+              options.onUndo();
+              el.toast.hidden = true;
+            },
+          }),
+        );
+      }
+      el.toast.replaceChildren(...nodes);
+      el.toast.hidden = false;
+      toastTimer = setTimeout(() => {
+        el.toast.hidden = true;
+      }, options.onUndo ? 3800 : 2000);
+    }
+
+    function schedule(fn, ms) {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+    }
+
+    function clearTimers() {
+      for (const id of timers) clearTimeout(id);
+      timers.clear();
+    }
+
+    function stopProp(fn) {
+      return (e) => {
+        e.stopPropagation();
+        fn();
+      };
+    }
+
+    function currentData() {
+      return fixtures[ui.scenarioId];
+    }
+
+    function isMultiRepo(data) {
+      return Array.isArray(data.repos) && data.repos.length > 1;
+    }
+
+    function isRepoHidden(data, repoId) {
+      return data.prefs.hiddenRepos.includes(repoId);
+    }
+
+    function isRepoCollapsed(data, repoId) {
+      return data.prefs.collapsedRepos.includes(repoId);
+    }
+
+    function isItemHidden(data, repoId, itemId) {
+      return data.prefs.hiddenItems.includes(itemKey(repoId, itemId));
+    }
+
+    function isStartupExcluded(data, service) {
+      return data.prefs.startupExcludedItems.includes(itemKey(service.repo, service.id));
+    }
+
+    function getRepoServices(data, repoId, includeHiddenItems = false) {
+      return data.services.filter((s) => s.repo === repoId && (includeHiddenItems || !isItemHidden(data, repoId, s.id)));
+    }
+
+    function getRepoDeliveries(data, repoId, includeHiddenItems = false) {
+      return data.deliveries.filter((d) => d.repo === repoId && (includeHiddenItems || !isItemHidden(data, repoId, d.id)));
+    }
+
+    function computeRepoStatus(data, repoId) {
+      const services = getRepoServices(data, repoId);
+      const deliveries = getRepoDeliveries(data, repoId);
+      const errorCount = services.filter((s) => s.status === 'error').length + deliveries.filter((d) => d.status === 'error').length;
+      const conflictCount = services.filter((s) => s.status === 'conflict').length;
+      const hasBusy = services.some((s) => s.status === 'starting') || deliveries.some((d) => d.status === 'building');
+      const runningCount = services.filter((s) => s.status === 'running').length;
+
+      let state = 'stopped';
+      let label = services.length > 0 ? `${runningCount}/${services.length}` : '就绪';
+      if (errorCount > 0) {
+        state = 'error';
+        label = errorCount > 1 ? `异常 ${errorCount}` : '异常';
+      } else if (conflictCount > 0) {
+        state = 'conflict';
+        label = conflictCount > 1 ? `冲突 ${conflictCount}` : '冲突';
+      } else if (hasBusy) {
+        state = 'starting';
+        label = '启动中';
+      } else if (runningCount > 0) {
+        state = 'running';
+        label = `${runningCount}/${services.length}`;
+      }
+      return { state, label, runningCount, errorCount, conflictCount, totalServices: services.length };
+    }
+
+    function copyText(text, label = '已复制') {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(label), () => showToast(label));
+      } else {
+        showToast(label);
+      }
+    }
+
+    function resetScenario(id = ui.scenarioId) {
+      clearTimers();
+      const fresh = buildScenarios();
+      fixtures[id] = fresh[id];
+      ui.scenarioId = id;
+      ui.onlyRunning = false;
+      ui.ptFilter = null;
+      ui.popoverOpen = false;
+      ui.popoverExpandedRepos.clear();
+      ui.footerExpanded = false;
+      ui.modal = null;
+      render();
+    }
+
+    function toggleRepoCollapse(repoId) {
+      const list = currentData().prefs.collapsedRepos;
+      const idx = list.indexOf(repoId);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(repoId);
+      render();
+    }
+
+    function setRepoHidden(repoId, hidden, withUndo = false) {
+      const data = currentData();
+      const repo = data.repos.find((r) => r.id === repoId);
+      const list = data.prefs.hiddenRepos;
+      const exists = list.includes(repoId);
+      if (hidden && !exists) list.push(repoId);
+      if (!hidden && exists) list.splice(list.indexOf(repoId), 1);
+
+      if (hidden && withUndo && repo) {
+        const runningCount = getRepoServices(data, repoId, true).filter((s) => s.status === 'running' || s.status === 'starting').length;
+        const msg = runningCount > 0
+          ? `已隐藏 ${repo.name}（${runningCount} 运行中）`
+          : `已隐藏 ${repo.name}`;
+        showToast(msg, {
+          undoLabel: '撤销',
+          onUndo: () => setRepoHidden(repoId, false, false),
+        });
+      }
+      render();
+    }
+
+    function soloRepo(repoId) {
+      const data = currentData();
+      data.prefs.hiddenRepos = data.repos.filter((r) => r.id !== repoId).map((r) => r.id);
+      data.prefs.collapsedRepos = data.prefs.collapsedRepos.filter((id) => id !== repoId);
+      ui.onlyRunning = false;
+      showToast(`仅显示 ${repoId}`);
+      render();
+    }
+
+    function showAllRepos() {
+      const data = currentData();
+      data.prefs.hiddenRepos = [];
+      ui.onlyRunning = false;
+      render();
+    }
+
+    function keepOnlyRunningRepos() {
+      const data = currentData();
+      const runningIds = new Set(
+        data.services.filter((s) => s.status === 'running' || s.status === 'starting').map((s) => s.repo),
+      );
+      if (runningIds.size === 0) {
+        showToast('暂无运行中仓库');
+        return;
+      }
+      data.prefs.hiddenRepos = data.repos.filter((r) => !runningIds.has(r.id)).map((r) => r.id);
+      ui.onlyRunning = false;
+      render();
+    }
+
+    function toggleItemVisibility(repoId, itemId) {
+      const list = currentData().prefs.hiddenItems;
+      const key = itemKey(repoId, itemId);
+      const idx = list.indexOf(key);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(key);
+      render();
+    }
+
+    function toggleStartupIncluded(repoId, itemId) {
+      const list = currentData().prefs.startupExcludedItems;
+      const key = itemKey(repoId, itemId);
+      const idx = list.indexOf(key);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(key);
+      render();
+    }
+
+    function markRunning(service, portOverride = null) {
+      const port = portOverride || service.expectedPort || 3000;
+      service.status = 'running';
+      service.activePort = port;
+      service.activeUrl = `http://localhost:${port}`;
+      service.driftedFromPort = service.expectedPort && service.expectedPort !== port ? service.expectedPort : null;
+      service.conflictOwner = null;
+      service.errorSummary = null;
+    }
+
+    function triggerService(service, action) {
+      if (action === 'stop') {
+        service.status = 'stopped';
+        service.activePort = null;
+        service.activeUrl = null;
+        service.driftedFromPort = null;
+        service.conflictOwner = null;
+        service.errorSummary = null;
+        render();
+        return;
+      }
+      if (action === 'start' || action === 'restart' || action === 'release_and_start') {
+        service.status = 'starting';
+        service.conflictOwner = null;
+        service.errorSummary = null;
+        render();
+        schedule(() => {
+          if (service.status === 'starting') {
+            markRunning(service, service.id === 'vite-web' && ui.scenarioId === 'multi-daily' ? 5174 : null);
+            render();
+          }
+        }, 480);
+      }
+    }
+
+    function startVisibleServices(targetRepoId = null) {
+      const data = currentData();
+      const repoIds = targetRepoId
+        ? [targetRepoId]
+        : data.repos.filter((r) => !isRepoHidden(data, r.id)).map((r) => r.id);
+
+      let started = 0;
+      let skipped = 0;
+      for (const repoId of repoIds) {
+        for (const s of getRepoServices(data, repoId)) {
+          if (s.status !== 'stopped' && s.status !== 'error') continue;
+          if (isStartupExcluded(data, s)) {
+            skipped += 1;
+            continue;
+          }
+          started += 1;
+          triggerService(s, 'start');
+        }
+      }
+      if (started === 0 && skipped === 0) showToast('没有待启动的服务');
+      else if (skipped > 0) showToast(`已启动 ${started} 项，跳过 ${skipped} 个手动项`);
+      else showToast(`已启动 ${started} 项`);
+    }
+
+    function stopRepoServices(repoId) {
+      const data = currentData();
+      let stopped = 0;
+      for (const s of data.services) {
+        if (s.repo === repoId && (s.status === 'running' || s.status === 'starting')) {
+          s.status = 'stopped';
+          s.activePort = null;
+          s.activeUrl = null;
+          s.driftedFromPort = null;
+          stopped += 1;
+        }
+      }
+      if (stopped > 0) showToast(`已停止 ${stopped} 项`);
+      render();
+    }
+
+    function stopVisibleServices() {
+      const data = currentData();
+      const visibleIds = new Set(data.repos.filter((r) => !isRepoHidden(data, r.id)).map((r) => r.id));
+      let stopped = 0;
+      for (const s of data.services) {
+        if (visibleIds.has(s.repo) && (s.status === 'running' || s.status === 'starting')) {
+          s.status = 'stopped';
+          s.activePort = null;
+          s.activeUrl = null;
+          s.driftedFromPort = null;
+          stopped += 1;
+        }
+      }
+      if (stopped > 0) showToast(`已停止 ${stopped} 项`);
+      render();
+    }
+
+    function stopHiddenRunningServices() {
+      const data = currentData();
+      let stopped = 0;
+      for (const s of data.services) {
+        if (isRepoHidden(data, s.repo) && (s.status === 'running' || s.status === 'starting')) {
+          s.status = 'stopped';
+          s.activePort = null;
+          s.activeUrl = null;
+          s.driftedFromPort = null;
+          stopped += 1;
+        }
+      }
+      if (stopped > 0) showToast(`已停止 ${stopped} 个隐藏服务`);
+      render();
+    }
+
+    function triggerBuild(delivery) {
+      delivery.status = 'building';
+      delivery.errorSummary = null;
+      render();
+      schedule(() => {
+        if (delivery.status !== 'building') return;
+        delivery.status = 'delivered';
+        delivery.artifact = delivery.id.includes('dmg')
+          ? { name: `${delivery.repo}-0.9.1.dmg`, sizeFormatted: '38.4M' }
+          : { name: 'dist', sizeFormatted: '3.2M' };
+        showToast(`${delivery.name} 完成`);
+        render();
+      }, 650);
+    }
+
+    function openAiModal(mode, target = null, kind = 'service') {
+      const data = currentData();
+      if (mode === 'sync') {
+        ui.modal = {
+          title: `AI 同步 · ${data.displayName}`,
+          mode,
+          prompt: [
+            `请扫描 ${data.workspacePath} 下的子仓库与 .agents/agy-runner.json。`,
+            '更新 repos[]、repo 归属与默认 autoStart，并通过 runner_register_project 同步到 AGY Runner。',
+          ].join('\n'),
+        };
+      } else {
+        const label = target?.name || '任务';
+        ui.modal = {
+          title: `AI 修复 · ${label}`,
+          mode,
+          kind,
+          target,
+          prompt: [
+            'AGY Runner 任务异常，请定位根因并完成自愈闭环：',
+            `- 工作区: ${data.workspacePath}`,
+            `- 子仓库: ${target?.repo || data.displayName}`,
+            `- 名称: ${label}`,
+            `- 命令: ${target?.command || '(unknown)'}`,
+            `- 结论: ${target?.errorSummary || '运行异常'}`,
+          ].join('\n'),
+        };
+      }
+      renderModal();
+    }
+
+    function openSettingsModal(target, kind = 'service') {
+      const data = currentData();
+      const draft = kind === 'service'
+        ? {
+            name: target.name || '',
+            command: target.command || '',
+            cwd: target.cwd || '.',
+            expectedPort: target.expectedPort ?? '',
+            protocol: target.protocol === 'tcp' ? 'tcp' : 'http',
+            stopCommand: target.stopCommand || '',
+            autoStart: !isStartupExcluded(data, target),
+          }
+        : {
+            name: target.name || '',
+            command: target.command || '',
+            cwd: target.cwd || '.',
+            artifactPatterns: Array.isArray(target.artifactPatterns) ? target.artifactPatterns.join(', ') : '',
+          };
+      ui.modal = {
+        mode: 'settings',
+        kind,
+        target,
+        repoName: isMultiRepo(data) ? target.repo : null,
+        title: `设置 · ${target.name}`,
+        draft,
+      };
+      renderModal();
+    }
+
+    function runAiCommand(cmdId) {
+      const data = currentData();
+      const multi = isMultiRepo(data);
+
+      if (cmdId === 'focus-and-start') {
+        if (multi) {
+          const targetIds = data.repos.slice(0, 2).map((r) => r.id);
+          data.prefs.hiddenRepos = data.repos
+            .filter((r) => !targetIds.includes(r.id))
+            .map((r) => r.id);
+          data.prefs.collapsedRepos = data.prefs.collapsedRepos.filter(
+            (id) => !targetIds.includes(id),
+          );
+          ui.onlyRunning = false;
+          ui.popoverOpen = false;
+          let started = 0;
+          for (const repoId of targetIds) {
+            for (const s of getRepoServices(data, repoId)) {
+              if (isStartupExcluded(data, s)) continue;
+              if (s.status === 'stopped' || s.status === 'error' || s.status === 'conflict') {
+                started += 1;
+                triggerService(s, s.status === 'conflict' ? 'release_and_start' : 'start');
+              }
+            }
+          }
+          showToast(
+            started > 0
+              ? `AI 已执行：runner_set_view + runner_control_scope，启动 ${started} 项`
+              : `AI 已聚焦 ${targetIds.join(' + ')}（服务已在运行）`,
+          );
+        } else {
+          startVisibleServices(null);
+          showToast('AI 已执行：runner_control_scope (start_visible)');
+        }
+        render();
+        return;
+      }
+
+      if (cmdId === 'heal-and-start') {
+        let fixed = 0;
+        let started = 0;
+        for (const s of data.services) {
+          if (s.status === 'error' || s.status === 'conflict') {
+            fixed += 1;
+            triggerService(s, s.status === 'conflict' ? 'release_and_start' : 'start');
+          } else if (
+            !isRepoHidden(data, s.repo)
+            && !isItemHidden(data, s.repo, s.id)
+            && !isStartupExcluded(data, s)
+            && s.status === 'stopped'
+          ) {
+            started += 1;
+            triggerService(s, 'start');
+          }
+        }
+        for (const d of data.deliveries) {
+          if (d.status === 'error') {
+            fixed += 1;
+            d.status = 'delivered';
+            d.errorSummary = null;
+            d.artifact = { name: `${d.repo}-fixed.dmg`, sizeFormatted: '38.4M' };
+          }
+        }
+        showToast(
+          fixed > 0
+            ? `AI 自愈完成：修复 ${fixed} 项${started > 0 ? `并拉起 ${started} 项` : ''}`
+            : (started > 0 ? `AI 已拉起 ${started} 个可见服务` : '当前无异常项，可见服务均已运行'),
+        );
+        render();
+        return;
+      }
+
+      if (cmdId === 'keep-running') {
+        if (!multi) {
+          showToast('单仓模式下无需隐藏仓库');
+          return;
+        }
+        const runningIds = new Set(
+          data.services
+            .filter((s) => s.status === 'running' || s.status === 'starting')
+            .map((s) => s.repo),
+        );
+        if (runningIds.size === 0) {
+          showToast('暂无运行中仓库');
+          return;
+        }
+        keepOnlyRunningRepos();
+        showToast(`AI 已执行 runner_set_view：仅保留 ${runningIds.size} 个运行仓`);
+        return;
+      }
+
+      if (cmdId === 'stop-all-global') {
+        let stopped = 0;
+        for (const s of data.services) {
+          if (s.status === 'running' || s.status === 'starting') {
+            s.status = 'stopped';
+            s.activePort = null;
+            s.activeUrl = null;
+            s.driftedFromPort = null;
+            stopped += 1;
+          }
+        }
+        const globalStopped = Array.isArray(data.otherRunning) ? data.otherRunning.length : 0;
+        data.otherRunning = [];
+        ui.footerExpanded = false;
+        showToast(`AI 已执行 stop_all_global：已停止 ${stopped + globalStopped} 个服务`);
+        render();
+      }
+    }
+
+    function renderProtoBar() {
+      const scenarioBtns = SCENARIOS.map((sc) =>
+        h('button', {
+          type: 'button',
+          className: sc.id === ui.scenarioId ? 'demo-pill is-active' : 'demo-pill',
+          text: sc.label,
+          onClick: () => {
+            clearTimers();
+            ui.scenarioId = sc.id;
+            ui.onlyRunning = false;
+            ui.ptFilter = null;
+            ui.popoverOpen = false;
+            ui.popoverExpandedRepos.clear();
+            ui.footerExpanded = false;
+            ui.modal = null;
+            render();
+          },
+        }),
+      );
+
+      const layoutBtns = [
+        { id: 'both', label: '并排' },
+        { id: 'sidecar', label: '仅辅栏' },
+        { id: 'powertools', label: '仅概览' },
+      ].map((opt) =>
+        h('button', {
+          type: 'button',
+          className: ui.layout === opt.id ? 'demo-pill is-active' : 'demo-pill',
+          text: opt.label,
+          onClick: () => {
+            ui.layout = opt.id;
+            render();
+          },
+        }),
+      );
+
+      const aiCommands = [
+        { id: 'focus-and-start', label: '聚焦前端+网关并启动' },
+        { id: 'heal-and-start', label: '自动排障并全部拉起' },
+        { id: 'keep-running', label: '只留运行中，其余隐藏' },
+        { id: 'stop-all-global', label: '全部熄火' },
+      ].map((cmd) =>
+        h('button', {
+          type: 'button',
+          className: 'proto-ai-chip',
+          text: cmd.label,
+          onClick: () => runAiCommand(cmd.id),
+        }),
+      );
+
+      el.protoBar.replaceChildren(
+        h('div', { className: 'proto-row' }, [
+          h('div', { className: 'proto-group' }, [
+            h('span', { className: 'proto-brand' }, [icon('layers'), '多仓库紧凑原型']),
+            ...scenarioBtns,
+          ]),
+          h('div', { className: 'proto-group' }, [
+            ...layoutBtns,
+            h('span', { className: 'proto-divider' }),
+            h('button', {
+              type: 'button',
+              className: 'demo-pill',
+              text: ui.wide ? '320px' : '380px',
+              onClick: () => {
+                ui.wide = !ui.wide;
+                render();
+              },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'demo-pill',
+              text: ui.theme === 'dark' ? '浅色' : '深色',
+              onClick: () => {
+                ui.theme = ui.theme === 'dark' ? 'light' : 'dark';
+                document.documentElement.dataset.theme = ui.theme;
+                renderProtoBar();
+              },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'demo-pill',
+              text: '重置',
+              onClick: () => resetScenario(ui.scenarioId),
+            }),
+          ]),
+        ]),
+        h('div', { className: 'proto-row proto-ai-row' }, [
+          h('span', { className: 'proto-ai-label' }, [icon('sparkles'), 'AI 控启停演示']),
+          ...aiCommands,
+        ]),
+      );
+    }
+
+    function renderHeader(data) {
+      const multi = isMultiRepo(data);
+      const visibleCount = data.repos.filter((r) => !isRepoHidden(data, r.id)).length;
+      const totalCount = data.repos.length;
+
+      const identity = [
+        h('h1', { className: 'project-name', text: data.displayName, title: data.workspacePath }),
+      ];
+      if (!multi && data.repos[0]?.branch) {
+        identity.push(h('span', { className: 'branch-badge', title: data.repos[0].branch }, [icon('branch'), data.repos[0].branch]));
+      }
+
+      const actions = [];
+      if (multi) {
+        actions.push(
+          h('button', {
+            type: 'button',
+            className: ui.popoverOpen ? 'btn btn-primary tabular' : 'btn tabular',
+            title: '管理仓库显隐与全启项',
+            onClick: () => {
+              ui.popoverOpen = !ui.popoverOpen;
+              renderPopover(data);
+              renderHeader(data);
+            },
+          }, [icon('sliders'), `${visibleCount}/${totalCount}`]),
+        );
+      }
+      actions.push(
+        h('button', {
+          type: 'button',
+          className: 'btn btn-icon btn-ghost',
+          title: 'AI 同步',
+          'aria-label': 'AI 同步',
+          onClick: () => openAiModal('sync'),
+        }, [icon('refresh')]),
+      );
+
+      el.header.replaceChildren(
+        h('div', { className: 'header-identity' }, identity),
+        h('div', { className: 'header-actions' }, actions),
+      );
+    }
+
+    function renderControlStrip(data) {
+      if (!isMultiRepo(data)) {
+        el.controlStrip.hidden = true;
+        el.controlStrip.replaceChildren();
+        return;
+      }
+      el.controlStrip.hidden = false;
+
+      const visibleRepos = data.repos.filter((r) => !isRepoHidden(data, r.id));
+      const runningRepoCount = visibleRepos.filter((r) =>
+        data.services.some((s) => s.repo === r.id && (s.status === 'running' || s.status === 'starting')),
+      ).length;
+
+      const shownIds = (ui.onlyRunning
+        ? visibleRepos.filter((r) => data.services.some((s) => s.repo === r.id && (s.status === 'running' || s.status === 'starting')))
+        : visibleRepos
+      ).map((r) => r.id);
+      const allCollapsed = shownIds.length > 0 && shownIds.every((id) => isRepoCollapsed(data, id));
+
+      const hasVisibleStopped = data.services.some(
+        (s) => !isRepoHidden(data, s.repo) && !isItemHidden(data, s.repo, s.id) && (s.status === 'stopped' || s.status === 'error'),
+      );
+      const hasVisibleRunning = data.services.some(
+        (s) => !isRepoHidden(data, s.repo) && (s.status === 'running' || s.status === 'starting'),
+      );
+
+      const rightControls = [
+        h('button', {
+          type: 'button',
+          className: 'btn btn-icon btn-ghost',
+          title: allCollapsed ? '展开全部' : '折叠全部',
+          'aria-label': allCollapsed ? '展开全部' : '折叠全部',
+          onClick: () => {
+            if (allCollapsed) {
+              data.prefs.collapsedRepos = data.prefs.collapsedRepos.filter((id) => !shownIds.includes(id));
+            } else {
+              data.prefs.collapsedRepos = [...new Set([...data.prefs.collapsedRepos, ...shownIds])];
+            }
+            render();
+          },
+        }, [icon(allCollapsed ? 'expandAll' : 'collapseAll')]),
+      ];
+      if (hasVisibleStopped) {
+        rightControls.push(
+          h('button', {
+            type: 'button',
+            className: 'btn-link',
+            text: '启可见',
+            title: '仅启动可见且随全启的服务',
+            onClick: () => startVisibleServices(null),
+          }),
+        );
+      }
+      if (hasVisibleRunning) {
+        rightControls.push(
+          h('button', {
+            type: 'button',
+            className: 'btn-link',
+            text: '全停',
+            onClick: () => stopVisibleServices(),
+          }),
+        );
+      }
+
+      el.controlStrip.replaceChildren(
+        h('button', {
+          type: 'button',
+          className: ui.onlyRunning ? 'strip-chip is-active' : 'strip-chip',
+          text: runningRepoCount > 0 ? `仅运行 ${runningRepoCount}` : '仅运行',
+          onClick: () => {
+            ui.onlyRunning = !ui.onlyRunning;
+            render();
+          },
+        }),
+        h('div', { className: 'strip-actions' }, rightControls),
+      );
+    }
+
+    function renderPopover(data) {
+      if (!isMultiRepo(data) || !ui.popoverOpen) {
+        el.popoverBackdrop.hidden = true;
+        return;
+      }
+      el.popoverBackdrop.hidden = false;
+
+      const repoBlocks = data.repos.map((repo) => {
+        const hidden = isRepoHidden(data, repo.id);
+        const status = computeRepoStatus(data, repo.id);
+        const allServices = data.services.filter((s) => s.repo === repo.id);
+        const allDeliveries = data.deliveries.filter((d) => d.repo === repo.id);
+        const hasMultipleItems = (allServices.length + allDeliveries.length) > 1;
+        const expanded = hasMultipleItems && ui.popoverExpandedRepos.has(repo.id);
+
+        const row = h('div', { className: 'pop-repo-row' }, [
+          h('div', { className: 'pop-repo-main', title: repo.branch ? `${repo.name} (${repo.branch})` : repo.name }, [
+            h('button', {
+              type: 'button',
+              className: hidden ? 'vis-check' : 'vis-check is-checked',
+              'aria-label': hidden ? `显示 ${repo.name}` : `隐藏 ${repo.name}`,
+              onClick: () => setRepoHidden(repo.id, !hidden, false),
+            }, hidden ? [] : [icon('check')]),
+            h('span', { className: `status-dot is-${status.state}` }),
+            h('span', { className: hidden ? 'pop-repo-name is-hidden' : 'pop-repo-name', text: repo.name }),
+          ]),
+          h('div', { className: 'pop-repo-actions' }, [
+            h('button', {
+              type: 'button',
+              className: 'solo-link',
+              text: '只看',
+              onClick: () => {
+                soloRepo(repo.id);
+                ui.popoverOpen = false;
+                render();
+              },
+            }),
+            hasMultipleItems
+              ? h('button', {
+                  type: 'button',
+                  className: 'btn btn-icon btn-ghost',
+                  title: expanded ? '收起细项' : '细项显隐与全启',
+                  onClick: () => {
+                    if (expanded) ui.popoverExpandedRepos.delete(repo.id);
+                    else ui.popoverExpandedRepos.add(repo.id);
+                    renderPopover(data);
+                  },
+                }, [icon(expanded ? 'chevronDown' : 'chevronRight')])
+              : null,
+          ]),
+        ]);
+
+        let subitems = null;
+        if (expanded) {
+          const rows = [
+            ...allServices.map((s) => {
+              const itemHidden = isItemHidden(data, repo.id, s.id);
+              const excluded = isStartupExcluded(data, s);
+              return h('div', { className: 'pop-sub-row' }, [
+                h('div', { className: 'pop-sub-main' }, [
+                  h('button', {
+                    type: 'button',
+                    className: itemHidden ? 'vis-check' : 'vis-check is-checked',
+                    'aria-label': itemHidden ? `显示 ${s.name}` : `隐藏 ${s.name}`,
+                    onClick: () => toggleItemVisibility(repo.id, s.id),
+                  }, itemHidden ? [] : [icon('check')]),
+                  h('span', { className: itemHidden ? 'pop-sub-name is-hidden' : 'pop-sub-name', text: s.name }),
+                ]),
+                h('button', {
+                  type: 'button',
+                  className: excluded ? 'bolt-toggle' : 'bolt-toggle is-on',
+                  title: excluded ? '不随全启（点击开启）' : '随全启（点击改为手动）',
+                  onClick: () => toggleStartupIncluded(repo.id, s.id),
+                }, [icon('bolt'), excluded ? '手动' : '全启']),
+              ]);
+            }),
+            ...allDeliveries.map((d) => {
+              const itemHidden = isItemHidden(data, repo.id, d.id);
+              return h('div', { className: 'pop-sub-row' }, [
+                h('div', { className: 'pop-sub-main' }, [
+                  h('button', {
+                    type: 'button',
+                    className: itemHidden ? 'vis-check' : 'vis-check is-checked',
+                    'aria-label': itemHidden ? `显示 ${d.name}` : `隐藏 ${d.name}`,
+                    onClick: () => toggleItemVisibility(repo.id, d.id),
+                  }, itemHidden ? [] : [icon('check')]),
+                  h('span', { className: itemHidden ? 'pop-sub-name is-hidden' : 'pop-sub-name', text: d.name }),
+                ]),
+                h('span', { className: 'item-meta', text: '交付' }),
+              ]);
+            }),
+          ];
+          subitems = h('div', { className: 'pop-subitems' }, rows);
+        }
+
+        return h('div', { className: 'pop-repo-block' }, [row, subitems]);
+      });
+
+      el.visibilityPopover.replaceChildren(
+        h('div', { className: 'popover-header' }, [
+          h('span', { className: 'popover-title', text: '仓库显隐' }),
+          h('div', { className: 'popover-quick' }, [
+            h('button', {
+              type: 'button',
+              className: 'btn-link',
+              text: '全显',
+              onClick: () => showAllRepos(),
+            }),
+            h('button', {
+              type: 'button',
+              className: 'btn-link',
+              text: '仅运行',
+              onClick: () => keepOnlyRunningRepos(),
+            }),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-icon btn-ghost',
+              'aria-label': '关闭',
+              onClick: () => {
+                ui.popoverOpen = false;
+                renderPopover(data);
+                renderHeader(data);
+              },
+            }, [icon('close')]),
+          ]),
+        ]),
+        h('div', { className: 'popover-list' }, repoBlocks),
+      );
+    }
+
+    function makeSettingsBtn(item, kind) {
+      return h('button', {
+        type: 'button',
+        className: 'btn btn-icon btn-ghost item-settings-btn',
+        title: '项设置 / 编辑脚本',
+        'aria-label': `设置 ${item.name}`,
+        onClick: () => openSettingsModal(item, kind),
+      }, [icon('settings')]);
+    }
+
+    function renderServiceRow(data, service, flat = false) {
+      const status = service.status || 'stopped';
+      const excluded = isStartupExcluded(data, service);
+      const rowClass = flat ? `item-row is-flat is-${status}` : `item-row is-${status}`;
+
+      if (status === 'stopped') {
+        return h('div', { className: rowClass }, [
+          h('div', { className: 'item-main', title: excluded ? `${service.name}（手动启动，不随全启）` : service.name }, [
+            h('span', { className: 'status-dot is-stopped' }),
+            h('span', { className: 'item-name', text: service.name }),
+            service.expectedPort ? h('span', { className: 'item-meta', text: `:${service.expectedPort}` }) : null,
+            excluded && isMultiRepo(data) ? h('span', { className: 'item-meta is-manual', text: '手动' }) : null,
+          ]),
+          h('div', { className: 'item-controls' }, [
+            makeSettingsBtn(service, 'service'),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-icon btn-primary',
+              title: '启动',
+              'aria-label': `启动 ${service.name}`,
+              onClick: () => triggerService(service, 'start'),
+            }, [icon('play')]),
+          ]),
+        ]);
+      }
+
+      if (status === 'starting') {
+        return h('div', { className: rowClass }, [
+          h('div', { className: 'item-main' }, [
+            h('span', { className: 'status-dot is-starting' }),
+            h('span', { className: 'item-name', text: service.name }),
+            service.expectedPort ? h('span', { className: 'item-meta', text: `:${service.expectedPort}` }) : null,
+          ]),
+          h('span', { className: 'status-text', text: '启动中…' }),
+        ]);
+      }
+
+      if (status === 'running') {
+        const drifted = Boolean(service.driftedFromPort && service.activePort !== service.driftedFromPort);
+        const portTitle = drifted
+          ? `预览 ${service.activeUrl}（${service.driftedFromPort}→${service.activePort}）`
+          : `预览 ${service.activeUrl}`;
+        return h('div', { className: rowClass }, [
+          h('div', { className: 'item-main' }, [
+            h('span', { className: 'status-dot is-running' }),
+            h('span', { className: 'item-name', text: service.name, title: service.name }),
+            service.activePort
+              ? h('button', {
+                  type: 'button',
+                  className: drifted ? 'port-link is-drifted' : 'port-link',
+                  title: portTitle,
+                  onClick: () => showToast(`内置预览：${service.activeUrl}`),
+                }, [`:${service.activePort}`, icon('external')])
+              : null,
+          ]),
+          h('div', { className: 'item-controls' }, [
+            makeSettingsBtn(service, 'service'),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-icon btn-ghost',
+              title: '复制地址',
+              onClick: () => copyText(service.activeUrl, '已复制地址'),
+            }, [icon('copy')]),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-icon btn-ghost',
+              title: '重启',
+              onClick: () => triggerService(service, 'restart'),
+            }, [icon('refresh')]),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-icon btn-danger-ghost',
+              title: '停止',
+              onClick: () => triggerService(service, 'stop'),
+            }, [icon('stop')]),
+          ]),
+        ]);
+      }
+
+      if (status === 'conflict') {
+        return h('div', { className: rowClass }, [
+          h('div', { className: 'item-main' }, [
+            h('span', { className: 'status-dot is-conflict' }),
+            h('span', { className: 'item-name', text: service.name }),
+            h('span', {
+              className: 'item-meta is-conflict',
+              text: `${service.expectedPort ? `:${service.expectedPort}` : ''}占用`,
+              title: service.conflictOwner ? `占用进程: ${service.conflictOwner}` : '端口被占用',
+            }),
+          ]),
+          h('div', { className: 'item-controls' }, [
+            makeSettingsBtn(service, 'service'),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-warning',
+              onClick: () => triggerService(service, 'release_and_start'),
+            }, [icon('bolt'), '接管']),
+          ]),
+        ]);
+      }
+
+      // error
+      return h('div', { className: rowClass }, [
+        h('div', { className: 'item-main' }, [
+          h('span', { className: 'status-dot is-error' }),
+          h('span', { className: 'item-name', text: service.name }),
+          h('span', { className: 'item-meta is-error', text: service.errorSummary || '异常' }),
+        ]),
+        h('div', { className: 'item-controls' }, [
+          makeSettingsBtn(service, 'service'),
+          h('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            onClick: () => openAiModal('fix', service, 'service'),
+          }, [icon('sparkles'), '修复']),
+        ]),
+      ]);
+    }
+
+    function renderDeliveryRow(delivery, flat = false) {
+      const status = delivery.status || 'idle';
+      const rowClass = flat ? `item-row is-flat is-${status}` : `item-row is-${status}`;
+
+      if (status === 'idle') {
+        return h('div', { className: rowClass }, [
+          h('div', { className: 'item-main' }, [
+            icon('package', 'delivery-icon'),
+            h('span', { className: 'item-name', text: delivery.name }),
+          ]),
+          h('div', { className: 'item-controls' }, [
+            makeSettingsBtn(delivery, 'delivery'),
+            h('button', {
+              type: 'button',
+              className: 'btn',
+              onClick: () => triggerBuild(delivery),
+            }, '打包'),
+          ]),
+        ]);
+      }
+
+      if (status === 'building') {
+        return h('div', { className: rowClass }, [
+          h('div', { className: 'item-main' }, [
+            h('span', { className: 'status-dot is-building' }),
+            h('span', { className: 'item-name', text: delivery.name }),
+          ]),
+          h('span', { className: 'status-text', text: '打包中…' }),
+        ]);
+      }
+
+      if (status === 'delivered') {
+        const primaryAction = (delivery.postActions || [])[0] || null;
+        return h('div', { className: rowClass }, [
+          h('div', { className: 'item-main', title: delivery.artifact?.name || delivery.name }, [
+            h('span', { className: 'status-dot is-delivered' }),
+            h('span', { className: 'item-name', text: delivery.name }),
+            delivery.artifact?.sizeFormatted
+              ? h('span', { className: 'item-meta', text: delivery.artifact.sizeFormatted })
+              : null,
+          ]),
+          h('div', { className: 'item-controls' }, [
+            makeSettingsBtn(delivery, 'delivery'),
+            primaryAction
+              ? h('button', {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  onClick: () => showToast(`${primaryAction.label}完成（演示）`),
+                }, primaryAction.label)
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'btn btn-icon btn-ghost',
+              title: '定位产物',
+              onClick: () => showToast(`已定位 ${delivery.artifact?.name || ''}`),
+            }, [icon('folder')]),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-icon btn-ghost',
+              title: '重新打包',
+              onClick: () => triggerBuild(delivery),
+            }, [icon('refresh')]),
+          ]),
+        ]);
+      }
+
+      // error
+      return h('div', { className: rowClass }, [
+        h('div', { className: 'item-main' }, [
+          h('span', { className: 'status-dot is-error' }),
+          h('span', { className: 'item-name', text: delivery.name }),
+          h('span', { className: 'item-meta is-error', text: delivery.errorSummary || '失败' }),
+        ]),
+        h('div', { className: 'item-controls' }, [
+          makeSettingsBtn(delivery, 'delivery'),
+          h('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            onClick: () => openAiModal('fix', delivery, 'delivery'),
+          }, [icon('sparkles'), '修复']),
+        ]),
+      ]);
+    }
+
+    function collectCollapsedChips(services, deliveries) {
+      const chips = [];
+      for (const s of services) {
+        if (s.status === 'running' && s.activePort) {
+          chips.push(
+            h('button', {
+              type: 'button',
+              className: 'micro-chip is-running',
+              title: `预览 ${s.activeUrl}`,
+              onClick: stopProp(() => showToast(`内置预览：${s.activeUrl}`)),
+            }, [`:${s.activePort}`, icon('external')]),
+          );
+        } else if (s.status === 'conflict') {
+          chips.push(
+            h('button', {
+              type: 'button',
+              className: 'micro-chip is-conflict',
+              title: '一键接管端口',
+              onClick: stopProp(() => triggerService(s, 'release_and_start')),
+            }, [icon('bolt'), `:${s.expectedPort || ''}`]),
+          );
+        } else if (s.status === 'error') {
+          chips.push(
+            h('button', {
+              type: 'button',
+              className: 'micro-chip is-error',
+              title: `${s.name}: ${s.errorSummary || '异常'}`,
+              onClick: stopProp(() => openAiModal('fix', s, 'service')),
+            }, [icon('sparkles'), '修复']),
+          );
+        }
+      }
+      for (const d of deliveries) {
+        if (d.status === 'error') {
+          chips.push(
+            h('button', {
+              type: 'button',
+              className: 'micro-chip is-error',
+              title: `${d.name}: ${d.errorSummary || '失败'}`,
+              onClick: stopProp(() => openAiModal('fix', d, 'delivery')),
+            }, [icon('sparkles'), '修复']),
+          );
+        }
+      }
+      return chips;
+    }
+
+    function renderRepoGroup(data, repo) {
+      const services = getRepoServices(data, repo.id);
+      const deliveries = getRepoDeliveries(data, repo.id);
+      const summary = computeRepoStatus(data, repo.id);
+      const collapsed = isRepoCollapsed(data, repo.id);
+      const collapsedChips = collapsed ? collectCollapsedChips(services, deliveries) : [];
+      const inlineChip = collapsedChips.length === 1 ? collapsedChips[0] : null;
+      const stripChips = collapsedChips.length >= 2 ? collapsedChips : [];
+
+      const headerControls = [];
+      if (summary.runningCount > 0) {
+        headerControls.push(
+          h('button', {
+            type: 'button',
+            className: 'btn btn-icon btn-danger-ghost',
+            title: '停止本仓',
+            onClick: stopProp(() => stopRepoServices(repo.id)),
+          }, [icon('stop')]),
+        );
+      } else if (services.some((s) => !isStartupExcluded(data, s))) {
+        headerControls.push(
+          h('button', {
+            type: 'button',
+            className: 'btn btn-icon btn-ghost',
+            title: '启动本仓',
+            onClick: stopProp(() => startVisibleServices(repo.id)),
+          }, [icon('play')]),
+        );
+      }
+      headerControls.push(
+        h('button', {
+          type: 'button',
+          className: 'btn btn-icon btn-ghost repo-hide-btn',
+          title: `隐藏 ${repo.name}`,
+          onClick: stopProp(() => setRepoHidden(repo.id, true, true)),
+        }, [icon('eyeOff')]),
+      );
+
+      const groupClass = ['repo-group'];
+      if (summary.state === 'error') groupClass.push('is-error');
+      else if (summary.state === 'conflict') groupClass.push('is-conflict');
+
+      const header = h('div', {
+        className: 'repo-header',
+        title: repo.branch ? `${repo.name} · ${repo.branch}` : repo.name,
+        onClick: () => toggleRepoCollapse(repo.id),
+      }, [
+        h('div', { className: 'repo-header-main' }, [
+          h('span', { className: 'repo-chevron' }, [icon(collapsed ? 'chevronRight' : 'chevronDown')]),
+          h('span', { className: `status-dot is-${summary.state}` }),
+          h('span', { className: 'repo-name', text: repo.name }),
+          inlineChip
+            ? inlineChip
+            : h('span', { className: `repo-count is-${summary.state}`, text: summary.label }),
+        ]),
+        h('div', { className: 'repo-header-controls' }, headerControls),
+      ]);
+
+      const strip = stripChips.length > 0
+        ? h('div', { className: 'repo-collapsed-strip' }, stripChips)
+        : null;
+
+      let body = null;
+      if (!collapsed) {
+        const rows = [
+          ...services.map((s) => renderServiceRow(data, s, false)),
+          ...deliveries.map((d) => renderDeliveryRow(d, false)),
+        ];
+        if (rows.length === 0) {
+          rows.push(
+            h('div', { className: 'item-row' }, [
+              h('span', { className: 'item-meta', text: '全部细项已隐藏' }),
+            ]),
+          );
+        }
+        body = h('div', { className: 'repo-body' }, rows);
+      }
+
+      return h('section', { className: groupClass.join(' ') }, [header, strip, body]);
+    }
+
+    function renderContent(data) {
+      // Single-repo flat fallback (zero multi-repo chrome)
+      if (!isMultiRepo(data)) {
+        const services = data.services;
+        const deliveries = data.deliveries;
+        const runningCount = services.filter((s) => s.status === 'running').length;
+        const actions = [];
+        if (runningCount < services.length) {
+          actions.push(h('button', { type: 'button', className: 'btn-link', text: '全启', onClick: () => startVisibleServices(null) }));
+        }
+        if (runningCount > 0) {
+          actions.push(h('button', { type: 'button', className: 'btn-link', text: '全停', onClick: () => stopVisibleServices() }));
+        }
+
+        el.content.replaceChildren(
+          h('section', { className: 'flat-section' }, [
+            h('div', { className: 'flat-header' }, [
+              h('span', { className: 'flat-title', text: `服务 ${runningCount}/${services.length}` }),
+              h('div', { className: 'strip-actions' }, actions),
+            ]),
+            ...services.map((s) => renderServiceRow(data, s, true)),
+          ]),
+          h('section', { className: 'flat-section' }, [
+            h('div', { className: 'flat-header' }, [
+              h('span', { className: 'flat-title', text: '交付' }),
+            ]),
+            ...deliveries.map((d) => renderDeliveryRow(d, true)),
+          ]),
+        );
+        return;
+      }
+
+      const nodes = [];
+      let repos = data.repos.filter((r) => !isRepoHidden(data, r.id));
+      if (ui.onlyRunning) {
+        repos = repos.filter((r) =>
+          data.services.some((s) => s.repo === r.id && (s.status === 'running' || s.status === 'starting')),
+        );
+      }
+
+      if (repos.length === 0) {
+        nodes.push(
+          h('div', { className: 'empty-state' }, [
+            h('span', { text: ui.onlyRunning ? '可见仓库暂无运行服务' : '所有仓库已隐藏' }),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-primary',
+              text: ui.onlyRunning ? '显示全部' : '全显',
+              onClick: () => {
+                if (ui.onlyRunning) {
+                  ui.onlyRunning = false;
+                  render();
+                } else {
+                  showAllRepos();
+                }
+              },
+            }),
+          ]),
+        );
+      } else {
+        for (const repo of repos) {
+          nodes.push(renderRepoGroup(data, repo));
+        }
+      }
+
+      // Quiet bottom hidden-repos strip
+      const hiddenRepos = data.repos.filter((r) => isRepoHidden(data, r.id));
+      if (hiddenRepos.length > 0) {
+        const hiddenRunningCount = data.services.filter(
+          (s) => isRepoHidden(data, s.repo) && (s.status === 'running' || s.status === 'starting'),
+        ).length;
+        nodes.push(
+          h('div', {
+            className: 'hidden-strip',
+            role: 'button',
+            tabindex: '0',
+            onClick: () => {
+              ui.popoverOpen = true;
+              renderPopover(data);
+              renderHeader(data);
+            },
+          }, [
+            h('span', { className: 'hidden-strip-main' }, [
+              h('span', { text: `已隐藏 ${hiddenRepos.length} 仓` }),
+              hiddenRunningCount > 0
+                ? h('span', { className: 'hidden-running-tag', text: `· ${hiddenRunningCount} 运行` })
+                : null,
+            ]),
+            hiddenRunningCount > 0
+              ? h('button', {
+                  type: 'button',
+                  className: 'btn btn-danger-ghost',
+                  text: '停',
+                  title: '停止隐藏仓库中的所有运行服务',
+                  onClick: stopProp(() => stopHiddenRunningServices()),
+                })
+              : h('span', { text: '管理' }),
+          ]),
+        );
+      }
+
+      el.content.replaceChildren(...nodes);
+    }
+
+    function renderGlobalFooter(data) {
+      const otherRunning = data.otherRunning || [];
+      if (otherRunning.length === 0) {
+        el.globalFooter.hidden = true;
+        el.globalFooter.replaceChildren();
+        ui.footerExpanded = false;
+        return;
+      }
+      el.globalFooter.hidden = false;
+
+      const nodes = [
+        h('button', {
+          type: 'button',
+          className: 'footer-toggle',
+          onClick: () => {
+            ui.footerExpanded = !ui.footerExpanded;
+            renderGlobalFooter(data);
+          },
+        }, [
+          h('span', { className: 'footer-label' }, [icon('bolt'), `其他项目 ${otherRunning.length} 运行`]),
+          icon(ui.footerExpanded ? 'chevronDown' : 'chevronUp'),
+        ]),
+      ];
+
+      if (ui.footerExpanded) {
+        const rows = otherRunning.map((item, idx) =>
+          h('div', { className: 'global-row' }, [
+            h('div', { className: 'global-row-info' }, [
+              h('span', { className: 'status-dot is-running' }),
+              h('span', { className: 'global-row-name', text: `${item.projectName} · ${item.serviceName}` }),
+              h('span', { className: 'item-meta', text: `:${item.activePort}` }),
+            ]),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-danger-ghost',
+              text: '停',
+              onClick: () => {
+                data.otherRunning.splice(idx, 1);
+                renderGlobalFooter(data);
+              },
+            }),
+          ]),
+        );
+        rows.push(
+          h('button', {
+            type: 'button',
+            className: 'btn btn-danger-ghost',
+            text: '全部停止',
+            onClick: () => {
+              data.otherRunning = [];
+              renderGlobalFooter(data);
+            },
+          }),
+        );
+        nodes.push(h('div', { className: 'footer-drawer' }, rows));
+      }
+
+      el.globalFooter.replaceChildren(...nodes);
+    }
+
+    function renderPowertoolsCard(data) {
+      const multi = isMultiRepo(data);
+      const visibleRepos = multi ? data.repos.filter((r) => !isRepoHidden(data, r.id)) : data.repos;
+      const hiddenCount = multi ? data.repos.length - visibleRepos.length : 0;
+
+      const visibleServices = data.services.filter(
+        (s) => !isRepoHidden(data, s.repo) && !isItemHidden(data, s.repo, s.id),
+      );
+      const visibleDeliveries = data.deliveries.filter(
+        (d) => !isRepoHidden(data, d.repo) && !isItemHidden(data, d.repo, d.id),
+      );
+
+      const errorCount = visibleServices.filter((s) => s.status === 'error').length
+        + visibleDeliveries.filter((d) => d.status === 'error').length;
+      const conflictCount = visibleServices.filter((s) => s.status === 'conflict').length;
+      const runningCount = visibleServices.filter((s) => s.status === 'running').length;
+
+      let badgeText = `${runningCount}/${visibleServices.length}`;
+      let badgeClass = 'pt-badge';
+      if (errorCount > 0) {
+        badgeText = `异常 ${errorCount}`;
+        badgeClass = 'pt-badge is-critical';
+      } else if (conflictCount > 0) {
+        badgeText = `冲突 ${conflictCount}`;
+        badgeClass = 'pt-badge is-warning';
+      } else if (runningCount > 0) {
+        badgeClass = 'pt-badge is-ok';
+      }
+
+      const header = h('div', { className: 'pt-header' }, [
+        h('div', { className: 'pt-title-wrap' }, [
+          h('span', { className: 'pt-title', text: '运行与交付' }),
+          h('div', { className: 'pt-filter', role: 'group', 'aria-label': '筛选类型' }, [
+            h('button', {
+              type: 'button',
+              className: ui.ptFilter === 'service' ? 'pt-filter-btn is-active' : 'pt-filter-btn',
+              'aria-pressed': String(ui.ptFilter === 'service'),
+              title: '仅显示运行项（再次点击恢复全部）',
+              text: '运行',
+              onClick: () => {
+                ui.ptFilter = ui.ptFilter === 'service' ? null : 'service';
+                renderPowertoolsCard(data);
+              },
+            }),
+            h('button', {
+              type: 'button',
+              className: ui.ptFilter === 'delivery' ? 'pt-filter-btn is-active' : 'pt-filter-btn',
+              'aria-pressed': String(ui.ptFilter === 'delivery'),
+              title: '仅显示交付项（再次点击恢复全部）',
+              text: '交付',
+              onClick: () => {
+                ui.ptFilter = ui.ptFilter === 'delivery' ? null : 'delivery';
+                renderPowertoolsCard(data);
+              },
+            }),
+          ]),
+          h('span', { className: badgeClass, text: badgeText }),
+        ]),
+        h('div', { className: 'item-controls' }, [
+          h('button', {
+            type: 'button',
+            className: 'btn btn-icon btn-ghost',
+            title: '打开辅栏面板',
+            onClick: () => {
+              ui.layout = 'both';
+              render();
+            },
+          }, [icon('panel')]),
+          h('button', {
+            type: 'button',
+            className: 'btn btn-icon btn-ghost',
+            title: '刷新',
+            onClick: () => showToast('概览卡已刷新'),
+          }, [icon('refresh')]),
+        ]),
+      ]);
+
+      const showSvcs = ui.ptFilter !== 'delivery';
+      const showDels = ui.ptFilter !== 'service';
+      const rows = [];
+      for (const repo of visibleRepos) {
+        const repoSvcs = showSvcs ? getRepoServices(data, repo.id) : [];
+        const repoDels = showDels ? getRepoDeliveries(data, repo.id) : [];
+        if (repoSvcs.length === 0 && repoDels.length === 0) continue;
+
+        if (multi) {
+          const rRun = repoSvcs.filter((s) => s.status === 'running').length;
+          rows.push(
+            h('div', { className: 'pt-group-header', title: repo.branch ? `${repo.name} · ${repo.branch}` : repo.name }, [
+              h('span', { className: 'pt-group-name', text: repo.name }),
+              h('span', { className: 'tabular', text: repoSvcs.length > 0 ? `${rRun}/${repoSvcs.length}` : '交付' }),
+            ]),
+          );
+        }
+
+        for (const s of repoSvcs) {
+          const portNum = s.activePort || s.expectedPort;
+          let title = portNum ? `${s.name} :${portNum}` : s.name;
+          const acts = [];
+          if (s.status === 'running') {
+            acts.push(
+              h('button', {
+                type: 'button',
+                className: 'btn btn-icon btn-ghost',
+                title: `预览 ${s.activeUrl}`,
+                onClick: () => showToast(`内置预览：${s.activeUrl}`),
+              }, [icon('external')]),
+              h('button', {
+                type: 'button',
+                className: 'btn btn-icon btn-ghost',
+                title: '停止',
+                onClick: () => triggerService(s, 'stop'),
+              }, [icon('stop')]),
+            );
+          } else if (s.status === 'starting') {
+            title = `${s.name} 启动中`;
+          } else if (s.status === 'conflict') {
+            title = `${s.name} :${portNum || ''}占用`;
+            acts.push(
+              h('button', {
+                type: 'button',
+                className: 'btn btn-icon btn-warning',
+                title: '接管',
+                onClick: () => triggerService(s, 'release_and_start'),
+              }, [icon('bolt')]),
+            );
+          } else if (s.status === 'error') {
+            title = `${s.name} ${s.errorSummary || '异常'}`;
+            acts.push(
+              h('button', {
+                type: 'button',
+                className: 'btn btn-icon btn-primary',
+                title: 'AI 修复',
+                onClick: () => openAiModal('fix', s, 'service'),
+              }, [icon('sparkles')]),
+            );
+          } else {
+            acts.push(
+              h('button', {
+                type: 'button',
+                className: 'btn btn-icon btn-ghost',
+                title: '启动',
+                onClick: () => triggerService(s, 'start'),
+              }, [icon('play')]),
+            );
+          }
+
+          rows.push(
+            h('div', { className: 'pt-row' }, [
+              h('div', { className: 'pt-row-main' }, [
+                h('span', { className: `status-dot is-${s.status}` }),
+                h('span', { className: 'pt-row-title', text: title }),
+              ]),
+              h('div', { className: 'pt-row-actions' }, acts),
+            ]),
+          );
+        }
+
+        for (const d of repoDels) {
+          let title = d.name;
+          const acts = [];
+          if (d.status === 'building') title = `${d.name} 打包中`;
+          else if (d.status === 'delivered') {
+            title = d.artifact?.sizeFormatted ? `${d.name} ${d.artifact.sizeFormatted}` : d.name;
+            acts.push(
+              h('button', {
+                type: 'button',
+                className: 'btn btn-icon btn-ghost',
+                title: '定位产物',
+                onClick: () => showToast(`已定位 ${d.artifact?.name || ''}`),
+              }, [icon('folder')]),
+            );
+          } else if (d.status === 'error') {
+            title = `${d.name} ${d.errorSummary || '失败'}`;
+            acts.push(
+              h('button', {
+                type: 'button',
+                className: 'btn btn-icon btn-primary',
+                title: 'AI 修复',
+                onClick: () => openAiModal('fix', d, 'delivery'),
+              }, [icon('sparkles')]),
+            );
+          } else {
+            acts.push(
+              h('button', {
+                type: 'button',
+                className: 'btn btn-icon btn-ghost',
+                title: '打包',
+                onClick: () => triggerBuild(d),
+              }, [icon('package')]),
+            );
+          }
+
+          rows.push(
+            h('div', { className: 'pt-row' }, [
+              h('div', { className: 'pt-row-main' }, [
+                h('span', { className: `status-dot is-${d.status}` }),
+                h('span', { className: 'pt-row-title', text: title }),
+              ]),
+              h('div', { className: 'pt-row-actions' }, acts),
+            ]),
+          );
+        }
+      }
+
+      if (rows.length === 0) {
+        if (ui.ptFilter) {
+          rows.push(
+            h('div', { className: 'empty-state' }, [
+              h('span', { text: ui.ptFilter === 'service' ? '暂无运行项' : '暂无交付项' }),
+              h('button', {
+                type: 'button',
+                className: 'btn',
+                text: '显示全部',
+                onClick: () => {
+                  ui.ptFilter = null;
+                  renderPowertoolsCard(data);
+                },
+              }),
+            ]),
+          );
+        } else {
+          rows.push(h('div', { className: 'empty-state', text: '所有仓库已隐藏' }));
+        }
+      }
+
+      const hiddenFooter = hiddenCount > 0
+        ? h('button', {
+            type: 'button',
+            className: 'pt-hidden-footer',
+            onClick: () => {
+              ui.layout = 'both';
+              ui.popoverOpen = true;
+              render();
+            },
+          }, [
+            h('span', { text: `+${hiddenCount} 仓已隐藏` }),
+            h('span', { text: '管理' }),
+          ])
+        : null;
+
+      el.powertoolsCard.replaceChildren(
+        header,
+        h('div', { className: 'pt-body' }, rows),
+        hiddenFooter,
+      );
+    }
+
+    function closeModal() {
+      ui.modal = null;
+      el.modalRoot.hidden = true;
+      el.modalRoot.replaceChildren();
+    }
+
+    function renderModal() {
+      if (!ui.modal) {
+        el.modalRoot.hidden = true;
+        el.modalRoot.replaceChildren();
+        return;
+      }
+      const { title, prompt, mode, kind, target, repoName, draft } = ui.modal;
+
+      if (mode === 'settings' && target && draft) {
+        const applySave = (andRestart = false) => {
+          const nextName = draft.name.trim();
+          const nextCommand = draft.command.trim();
+          if (!nextName || !nextCommand) {
+            showToast('名称和脚本不能为空');
+            return;
+          }
+          target.name = nextName;
+          target.command = nextCommand;
+          target.cwd = draft.cwd.trim() || '.';
+
+          if (kind === 'service') {
+            const rawPort = String(draft.expectedPort ?? '').trim();
+            const parsedPort = rawPort ? Number.parseInt(rawPort, 10) : null;
+            target.expectedPort = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : null;
+            target.protocol = draft.protocol === 'tcp' ? 'tcp' : 'http';
+            target.stopCommand = draft.stopCommand.trim();
+            target.autoStart = Boolean(draft.autoStart);
+
+            const excludedList = currentData().prefs.startupExcludedItems;
+            const key = itemKey(target.repo, target.id);
+            const idx = excludedList.indexOf(key);
+            if (target.autoStart && idx >= 0) excludedList.splice(idx, 1);
+            if (!target.autoStart && idx === -1) excludedList.push(key);
+          } else {
+            target.artifactPatterns = draft.artifactPatterns
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+          }
+
+          closeModal();
+          if (andRestart && kind === 'service') {
+            triggerService(target, 'restart');
+            showToast('已保存并重启');
+          } else {
+            showToast('已保存配置');
+            render();
+          }
+        };
+
+        const fields = [
+          h('label', { className: 'form-field' }, [
+            h('span', { className: 'form-label', text: '名称' }),
+            h('input', {
+              type: 'text',
+              className: 'form-input',
+              value: draft.name,
+              onInput: (e) => { draft.name = e.target.value; },
+            }),
+          ]),
+          h('label', { className: 'form-field' }, [
+            h('span', { className: 'form-label', text: kind === 'service' ? '运行脚本' : '打包脚本' }),
+            h('textarea', {
+              className: 'form-textarea form-mono',
+              rows: '2',
+              value: draft.command,
+              placeholder: kind === 'service' ? '例如：pnpm dev --port 5173' : '例如：pnpm build:dmg',
+              onInput: (e) => { draft.command = e.target.value; },
+            }),
+          ]),
+        ];
+
+        if (kind === 'service') {
+          fields.push(
+            h('div', { className: 'form-row-2' }, [
+              h('label', { className: 'form-field' }, [
+                h('span', { className: 'form-label', text: '工作目录 (cwd)' }),
+                h('input', {
+                  type: 'text',
+                  className: 'form-input form-mono',
+                  value: draft.cwd,
+                  placeholder: '.',
+                  onInput: (e) => { draft.cwd = e.target.value; },
+                }),
+              ]),
+              h('label', { className: 'form-field' }, [
+                h('span', { className: 'form-label', text: '预期端口' }),
+                h('input', {
+                  type: 'number',
+                  className: 'form-input form-mono',
+                  value: draft.expectedPort === null ? '' : String(draft.expectedPort),
+                  placeholder: '可选',
+                  onInput: (e) => { draft.expectedPort = e.target.value; },
+                }),
+              ]),
+            ]),
+            h('div', { className: 'form-row-2' }, [
+              h('label', { className: 'form-field' }, [
+                h('span', { className: 'form-label', text: '探针协议' }),
+                h('select', {
+                  className: 'form-select',
+                  value: draft.protocol,
+                  onChange: (e) => { draft.protocol = e.target.value; },
+                }, [
+                  h('option', { value: 'http', text: 'http' }),
+                  h('option', { value: 'tcp', text: 'tcp' }),
+                ]),
+              ]),
+              h('div', { className: 'form-field' }, [
+                h('span', { className: 'form-label', text: '批量启动' }),
+                h('label', { className: 'form-check-row' }, [
+                  h('input', {
+                    type: 'checkbox',
+                    checked: draft.autoStart,
+                    onChange: (e) => { draft.autoStart = e.target.checked; },
+                  }),
+                  h('span', { text: '参与「启可见」' }),
+                ]),
+              ]),
+            ]),
+            h('label', { className: 'form-field' }, [
+              h('span', { className: 'form-label', text: '停止命令（可选）' }),
+              h('input', {
+                type: 'text',
+                className: 'form-input form-mono',
+                value: draft.stopCommand,
+                placeholder: '留空则按进程组信号终止',
+                onInput: (e) => { draft.stopCommand = e.target.value; },
+              }),
+            ]),
+          );
+        } else {
+          fields.push(
+            h('label', { className: 'form-field' }, [
+              h('span', { className: 'form-label', text: '工作目录 (cwd)' }),
+              h('input', {
+                type: 'text',
+                className: 'form-input form-mono',
+                value: draft.cwd,
+                placeholder: '.',
+                onInput: (e) => { draft.cwd = e.target.value; },
+              }),
+            ]),
+            h('label', { className: 'form-field' }, [
+              h('span', { className: 'form-label', text: '产物路径（逗号分隔）' }),
+              h('input', {
+                type: 'text',
+                className: 'form-input form-mono',
+                value: draft.artifactPatterns,
+                placeholder: 'dist/*.dmg, build/Release/*.app',
+                onInput: (e) => { draft.artifactPatterns = e.target.value; },
+              }),
+            ]),
+          );
+        }
+
+        fields.push(h('p', { className: 'form-hint', text: '保存将同步更新 .agents/agy-runner.json' }));
+
+        const isRunningService = kind === 'service' && target.status === 'running';
+        const buttons = isRunningService
+          ? [
+              h('button', { type: 'button', className: 'btn btn-primary', text: '保存并重启', onClick: () => applySave(true) }),
+              h('button', { type: 'button', className: 'btn', text: '仅保存', onClick: () => applySave(false) }),
+              h('button', { type: 'button', className: 'btn btn-ghost', text: '关闭', onClick: closeModal }),
+            ]
+          : [
+              h('button', { type: 'button', className: 'btn btn-primary', text: '保存', onClick: () => applySave(false) }),
+              h('button', { type: 'button', className: 'btn btn-ghost', text: '关闭', onClick: closeModal }),
+            ];
+
+        el.modalRoot.hidden = false;
+        el.modalRoot.replaceChildren(
+          h('div', { className: 'modal-card', role: 'dialog', 'aria-modal': 'true' }, [
+            h('div', { className: 'modal-header' }, [
+              h('div', { className: 'modal-title-wrap' }, [
+                h('h3', { className: 'modal-title', text: title }),
+                repoName ? h('span', { className: 'modal-repo-badge', text: repoName }) : null,
+              ]),
+              h('button', { type: 'button', className: 'btn btn-icon btn-ghost', 'aria-label': '关闭', onClick: closeModal }, [icon('close')]),
+            ]),
+            h('div', { className: 'modal-body' }, [h('div', { className: 'form-stack' }, fields)]),
+            h('div', { className: 'modal-footer' }, buttons),
+          ]),
+        );
+        return;
+      }
+
+      const buttons = [];
+      if (mode === 'fix' && target) {
+        buttons.push(
+          h('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            text: '模拟修复',
+            onClick: () => {
+              if (kind === 'delivery') {
+                target.status = 'delivered';
+                target.errorSummary = null;
+                target.artifact = { name: `${target.repo}-fixed.dmg`, sizeFormatted: '38.4M' };
+              } else {
+                markRunning(target);
+              }
+              closeModal();
+              showToast(`已修复 ${target.name}`);
+              render();
+            },
+          }),
+        );
+      }
+      buttons.push(
+        h('button', { type: 'button', className: 'btn', text: '复制指令', onClick: () => copyText(prompt, '已复制指令') }),
+        h('button', { type: 'button', className: 'btn btn-ghost', text: '关闭', onClick: closeModal }),
+      );
+
+      el.modalRoot.hidden = false;
+      el.modalRoot.replaceChildren(
+        h('div', { className: 'modal-card', role: 'dialog', 'aria-modal': 'true' }, [
+          h('div', { className: 'modal-header' }, [
+            h('h3', { className: 'modal-title', text: title }),
+            h('button', { type: 'button', className: 'btn btn-icon btn-ghost', 'aria-label': '关闭', onClick: closeModal }, [icon('close')]),
+          ]),
+          h('div', { className: 'modal-body' }, [h('pre', { className: 'modal-prompt', text: prompt })]),
+          h('div', { className: 'modal-footer' }, buttons),
+        ]),
+      );
+    }
+
+    function render() {
+      const data = currentData();
+      document.documentElement.dataset.theme = ui.theme;
+      el.sidecarWrap.hidden = ui.layout === 'powertools';
+      el.powertoolsWrap.hidden = ui.layout === 'sidecar';
+      el.sidecarFrame.classList.toggle('is-wide', ui.wide);
+      el.sidecarWidthLabel.textContent = ui.wide ? '380px' : '320px';
+
+      renderProtoBar();
+      renderHeader(data);
+      renderControlStrip(data);
+      renderContent(data);
+      renderGlobalFooter(data);
+      renderPopover(data);
+      renderPowertoolsCard(data);
+      renderModal();
+    }
+
+    el.popoverBackdrop.addEventListener('click', (e) => {
+      if (e.target === el.popoverBackdrop) {
+        ui.popoverOpen = false;
+        renderPopover(currentData());
+        renderHeader(currentData());
+      }
+    });
+
+    el.modalRoot.addEventListener('click', (e) => {
+      if (e.target === el.modalRoot) closeModal();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (ui.modal) closeModal();
+        else if (ui.popoverOpen) {
+          ui.popoverOpen = false;
+          renderPopover(currentData());
+          renderHeader(currentData());
+        }
+      }
+    });
+
+    render();
+  })();
+  </script>
+</body>
+</html>

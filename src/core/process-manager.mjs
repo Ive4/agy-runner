@@ -6,6 +6,7 @@ import { computeProjectId, normalizeWorkspacePath, resolveDataDir, resolveGitInf
 import * as defaultPortProbe from './port-probe.mjs';
 import { createRegistryStore } from './registry-store.mjs';
 import { createStaticPreviewManager } from './static-preview.mjs';
+import { createUiPrefsStore, makeItemPrefKey } from './ui-prefs-store.mjs';
 
 const LSOF_TTL_MS = 1500;
 const RING_MAX_LINES = 80;
@@ -70,6 +71,7 @@ function notifyMacOS(title, message) {
 export function createProcessManager({
   dataDir = resolveDataDir(),
   registryStore = createRegistryStore({ dataDir }),
+  uiPrefsStore = createUiPrefsStore({ dataDir }),
   envLoader = defaultEnvLoader,
   portProbe = defaultPortProbe,
   artifactVerifier = defaultArtifactVerifier,
@@ -180,7 +182,12 @@ export function createProcessManager({
       id: spec.id,
       name: spec.name,
       command: spec.command,
+      cwd: spec.cwd ?? null,
       expectedPort: spec.expectedPort ?? null,
+      protocol: spec.protocol ?? null,
+      stopCommand: spec.stopCommand ?? null,
+      repo: spec.repo ?? null,
+      autoStart: spec.autoStart !== false,
       status: state.status,
       activePort: state.activePort ?? null,
       activeUrl: state.activeUrl ?? null,
@@ -198,6 +205,9 @@ export function createProcessManager({
       id: spec.id,
       name: spec.name,
       command: spec.command,
+      cwd: spec.cwd ?? null,
+      artifactPatterns: Array.isArray(spec.artifactPatterns) ? spec.artifactPatterns : [],
+      repo: spec.repo ?? null,
       status: state.status,
       durationMs: state.durationMs ?? null,
       durationText: state.durationText ?? null,
@@ -294,6 +304,8 @@ export function createProcessManager({
         isWorktree: gitInfo.isWorktree,
         inheritedFrom: null,
         inheritedName: null,
+        repos: [],
+        uiPrefs: uiPrefsStore.getPrefs(normWs, null),
         services: [],
         deliveries: [],
         otherRunning,
@@ -320,6 +332,8 @@ export function createProcessManager({
       isWorktree: Boolean(project.isWorktree),
       inheritedFrom: project.inheritedFrom ?? null,
       inheritedName: project.inheritedName ?? null,
+      repos: Array.isArray(project.repos) ? project.repos : [],
+      uiPrefs: uiPrefsStore.getPrefs(normWs, project),
       services,
       deliveries,
       otherRunning: getGlobalRunning(normWs),
@@ -760,6 +774,165 @@ export function createProcessManager({
     return getBuffer(workspacePath, itemId).read();
   }
 
+  function getTailLines(workspacePath, itemId, maxLines = 30) {
+    const raw = getBuffer(workspacePath, itemId).read();
+    if (!raw) return '';
+    const limit = Number.isFinite(maxLines) && maxLines > 0 ? Math.floor(maxLines) : 30;
+    const lines = raw.split(/\r?\n/);
+    if (lines.length > 0 && lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+    return lines.slice(-limit).join('\n');
+  }
+
+  function matchesItemPrefList(prefList, spec) {
+    if (!Array.isArray(prefList) || prefList.length === 0) return false;
+    const scopedKey = makeItemPrefKey(spec.repo, spec.id);
+    return prefList.includes(scopedKey) || prefList.includes(spec.id);
+  }
+
+  function attachTailIfNeeded(normWs, view) {
+    if (view && (view.status === 'error' || view.status === 'conflict')) {
+      return { ...view, tailOutput: getTailLines(normWs, view.id, 30) };
+    }
+    return view;
+  }
+
+  async function controlScope(
+    workspacePath,
+    { action, repoIds = [], respectAutoStart = true, forceReleasePort = false } = {},
+  ) {
+    if (action === 'stop_all_global') {
+      const activeEntries = [];
+      for (const state of serviceStates.values()) {
+        if (state.status === 'running' || state.status === 'starting') {
+          activeEntries.push({ workspacePath: state.workspacePath, serviceId: state.serviceId });
+        }
+      }
+      const affected = [];
+      for (const entry of activeEntries) {
+        const view = await stopService(entry.workspacePath, entry.serviceId);
+        affected.push(attachTailIfNeeded(entry.workspacePath, view));
+      }
+      return {
+        ok: true,
+        action,
+        affected,
+        skippedCount: 0,
+        stoppedCount: affected.length,
+      };
+    }
+
+    const normWs = normalizeWorkspacePath(workspacePath);
+    const project = registryStore.getProject(normWs);
+    if (!project) {
+      throw new Error(`Project is not registered: ${normWs}`);
+    }
+
+    const uiPrefs = uiPrefsStore.getPrefs(normWs, project);
+    const hiddenRepoSet = new Set(uiPrefs.hiddenRepos || []);
+    const targetRepoSet = new Set(Array.isArray(repoIds) ? repoIds : []);
+    const services = project.services || [];
+
+    const affected = [];
+    let skippedCount = 0;
+    let stoppedCount = 0;
+
+    if (action === 'start_visible') {
+      for (const spec of services) {
+        if (spec.repo && hiddenRepoSet.has(spec.repo)) {
+          continue;
+        }
+        if (matchesItemPrefList(uiPrefs.hiddenItems, spec)) {
+          continue;
+        }
+        if (respectAutoStart && matchesItemPrefList(uiPrefs.startupExcludedItems, spec)) {
+          skippedCount += 1;
+          continue;
+        }
+        const view = await startService(normWs, spec.id, { forceReleasePort });
+        affected.push(attachTailIfNeeded(normWs, view));
+      }
+      return { ok: true, action, affected, skippedCount, stoppedCount };
+    }
+
+    if (action === 'stop_visible') {
+      for (const spec of services) {
+        if (spec.repo && hiddenRepoSet.has(spec.repo)) {
+          continue;
+        }
+        const state = getOrCreateServiceState(normWs, spec.id);
+        if (state.status === 'running' || state.status === 'starting') {
+          const view = await stopService(normWs, spec.id);
+          affected.push(view);
+          stoppedCount += 1;
+        }
+      }
+      return { ok: true, action, affected, skippedCount, stoppedCount };
+    }
+
+    if (action === 'stop_hidden') {
+      for (const spec of services) {
+        const isHidden = (spec.repo && hiddenRepoSet.has(spec.repo))
+          || matchesItemPrefList(uiPrefs.hiddenItems, spec);
+        if (!isHidden) continue;
+        const state = getOrCreateServiceState(normWs, spec.id);
+        if (state.status === 'running' || state.status === 'starting') {
+          const view = await stopService(normWs, spec.id);
+          affected.push(view);
+          stoppedCount += 1;
+        }
+      }
+      return { ok: true, action, affected, skippedCount, stoppedCount };
+    }
+
+    if (action === 'start_repos') {
+      for (const spec of services) {
+        if (!spec.repo || !targetRepoSet.has(spec.repo)) continue;
+        if (respectAutoStart && matchesItemPrefList(uiPrefs.startupExcludedItems, spec)) {
+          skippedCount += 1;
+          continue;
+        }
+        const view = await startService(normWs, spec.id, { forceReleasePort });
+        affected.push(attachTailIfNeeded(normWs, view));
+      }
+      return { ok: true, action, affected, skippedCount, stoppedCount };
+    }
+
+    if (action === 'stop_repos') {
+      for (const spec of services) {
+        if (!spec.repo || !targetRepoSet.has(spec.repo)) continue;
+        const state = getOrCreateServiceState(normWs, spec.id);
+        if (state.status === 'running' || state.status === 'starting') {
+          const view = await stopService(normWs, spec.id);
+          affected.push(view);
+          stoppedCount += 1;
+        }
+      }
+      return { ok: true, action, affected, skippedCount, stoppedCount };
+    }
+
+    if (action === 'restart_repos') {
+      for (const spec of services) {
+        if (!spec.repo || !targetRepoSet.has(spec.repo)) continue;
+        if (respectAutoStart && matchesItemPrefList(uiPrefs.startupExcludedItems, spec)) {
+          skippedCount += 1;
+          continue;
+        }
+        const state = getOrCreateServiceState(normWs, spec.id);
+        if (state.status === 'running' || state.status === 'starting') {
+          await stopService(normWs, spec.id);
+          stoppedCount += 1;
+        }
+        const view = await startService(normWs, spec.id, { forceReleasePort });
+        affected.push(attachTailIfNeeded(normWs, view));
+      }
+      return { ok: true, action, affected, skippedCount, stoppedCount };
+    }
+
+    throw new Error(`Unsupported controlScope action: ${String(action)}`);
+  }
+
   function getRuntimeSnapshot(workspacePath, itemId) {
     const key = keyFor(workspacePath, itemId);
     const svc = serviceStates.get(key);
@@ -831,6 +1004,8 @@ export function createProcessManager({
     runDelivery,
     runDeliveryAction,
     getTailOutput,
+    getTailLines,
+    controlScope,
     getRuntimeSnapshot,
     getGlobalRunning,
     stopAllGlobal,

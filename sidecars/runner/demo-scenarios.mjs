@@ -4,6 +4,7 @@ export const DEMO_SCENARIOS = Object.freeze([
   { id: 'wild-and-conflict', label: '冲突' },
   { id: 'error-self-heal', label: '自愈' },
   { id: 'worktree-global', label: '工作树' },
+  { id: 'multi-repo', label: '多仓库' },
 ]);
 
 const VALID_SCENARIO_IDS = new Set(DEMO_SCENARIOS.map((item) => item.id));
@@ -12,6 +13,44 @@ export const DEFAULT_DEMO_SCENARIO = 'daily';
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+function dedupeStrings(values) {
+  if (!Array.isArray(values)) {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const val of values) {
+    if (typeof val !== 'string') {
+      continue;
+    }
+    const trimmed = val.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function createEmptyUiPrefs(overrides = {}) {
+  return {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    collapsedRepos: dedupeStrings(overrides.collapsedRepos),
+    hiddenRepos: dedupeStrings(overrides.hiddenRepos),
+    hiddenItems: dedupeStrings(overrides.hiddenItems),
+    startupExcludedItems: dedupeStrings(overrides.startupExcludedItems),
+    ptFilter: overrides.ptFilter === 'service' || overrides.ptFilter === 'delivery'
+      ? overrides.ptFilter
+      : null,
+  };
+}
+
+function makeItemKey(repoId, itemId) {
+  return repoId ? `${repoId}:${itemId}` : String(itemId || '');
 }
 
 function createScenarioFixtures() {
@@ -24,6 +63,8 @@ function createScenarioFixtures() {
       isWorktree: false,
       inheritedFrom: null,
       inheritedName: null,
+      repos: [],
+      uiPrefs: createEmptyUiPrefs(),
       services: [],
       deliveries: [],
       otherRunning: [],
@@ -36,12 +77,18 @@ function createScenarioFixtures() {
       isWorktree: false,
       inheritedFrom: null,
       inheritedName: null,
+      repos: [],
+      uiPrefs: createEmptyUiPrefs(),
       services: [
         {
           id: 'web',
           name: 'Web 前端',
           command: 'pnpm dev',
+          cwd: '.',
           expectedPort: 5173,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
           status: 'running',
           activePort: 5174,
           activeUrl: 'http://localhost:5174',
@@ -56,7 +103,11 @@ function createScenarioFixtures() {
           id: 'api',
           name: 'API 服务',
           command: 'node src/server.mjs',
+          cwd: '.',
           expectedPort: 3000,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
           status: 'stopped',
           activePort: null,
           activeUrl: null,
@@ -73,6 +124,8 @@ function createScenarioFixtures() {
           id: 'dmg',
           name: '桌面端 DMG',
           command: 'pnpm build:dmg',
+          cwd: '.',
+          artifactPatterns: ['dist/*.dmg'],
           status: 'delivered',
           durationMs: 14200,
           durationText: '14.2s',
@@ -95,6 +148,8 @@ function createScenarioFixtures() {
           id: 'site',
           name: '静态站',
           command: 'pnpm build',
+          cwd: '.',
+          artifactPatterns: ['dist/**'],
           status: 'idle',
           durationMs: null,
           durationText: null,
@@ -116,12 +171,18 @@ function createScenarioFixtures() {
       isWorktree: false,
       inheritedFrom: null,
       inheritedName: null,
+      repos: [],
+      uiPrefs: createEmptyUiPrefs(),
       services: [
         {
           id: 'web',
           name: 'Web 前端',
           command: 'pnpm dev',
+          cwd: '.',
           expectedPort: 5173,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
           status: 'running',
           activePort: 5173,
           activeUrl: 'http://localhost:5173',
@@ -136,7 +197,11 @@ function createScenarioFixtures() {
           id: 'api',
           name: 'API 服务',
           command: 'node src/server.mjs',
+          cwd: '.',
           expectedPort: 8080,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
           status: 'conflict',
           activePort: null,
           activeUrl: null,
@@ -151,7 +216,11 @@ function createScenarioFixtures() {
           id: 'docs',
           name: '文档站',
           command: 'pnpm docs:dev',
+          cwd: '.',
           expectedPort: 5174,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
           status: 'conflict',
           activePort: null,
           activeUrl: null,
@@ -168,6 +237,8 @@ function createScenarioFixtures() {
           id: 'app',
           name: 'macOS App',
           command: 'pnpm build:app',
+          cwd: '.',
+          artifactPatterns: ['build/Release/*.app'],
           status: 'idle',
           durationMs: null,
           durationText: null,
@@ -189,12 +260,18 @@ function createScenarioFixtures() {
       isWorktree: false,
       inheritedFrom: null,
       inheritedName: null,
+      repos: [],
+      uiPrefs: createEmptyUiPrefs(),
       services: [
         {
           id: 'web',
           name: 'Web 前端',
           command: 'pnpm dev --port 5173',
+          cwd: '.',
           expectedPort: 5173,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
           status: 'error',
           activePort: null,
           activeUrl: null,
@@ -209,7 +286,11 @@ function createScenarioFixtures() {
           id: 'api',
           name: 'API 服务',
           command: 'node src/server.mjs',
+          cwd: '.',
           expectedPort: 3000,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
           status: 'error',
           activePort: null,
           activeUrl: null,
@@ -226,6 +307,8 @@ function createScenarioFixtures() {
           id: 'dmg',
           name: '桌面端 DMG',
           command: 'pnpm build:dmg',
+          cwd: '.',
+          artifactPatterns: ['dist/*.dmg'],
           status: 'error',
           durationMs: 6800,
           durationText: '6.8s',
@@ -247,12 +330,18 @@ function createScenarioFixtures() {
       isWorktree: true,
       inheritedFrom: '/Users/demo/studio-app',
       inheritedName: 'studio-app',
+      repos: [],
+      uiPrefs: createEmptyUiPrefs(),
       services: [
         {
           id: 'web',
           name: 'Web 前端',
           command: 'pnpm dev',
+          cwd: '.',
           expectedPort: 5173,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
           status: 'running',
           activePort: 5175,
           activeUrl: 'http://localhost:5175',
@@ -269,6 +358,8 @@ function createScenarioFixtures() {
           id: 'site',
           name: '静态站',
           command: 'pnpm build',
+          cwd: '.',
+          artifactPatterns: ['dist/**'],
           status: 'delivered',
           durationMs: 4600,
           durationText: '4.6s',
@@ -296,6 +387,213 @@ function createScenarioFixtures() {
           serviceName: 'Astro',
           activePort: 4321,
           activeUrl: 'http://localhost:4321',
+        },
+        {
+          workspacePath: '/Users/demo/billing-api',
+          projectName: 'billing-api',
+          serviceId: 'api',
+          serviceName: 'API',
+          activePort: 8787,
+          activeUrl: 'http://localhost:8787',
+        },
+      ],
+    },
+    'multi-repo': {
+      registered: true,
+      workspacePath: '/Users/demo/acme-platform',
+      displayName: 'acme-platform',
+      gitBranch: null,
+      isWorktree: false,
+      inheritedFrom: null,
+      inheritedName: null,
+      repos: [
+        { id: 'web-client', name: 'web-client', path: 'web-client', branch: 'feat/nav-refresh' },
+        { id: 'api-gateway', name: 'api-gateway', path: 'api-gateway', branch: 'main' },
+        { id: 'desktop-app', name: 'desktop-app', path: 'desktop-app', branch: 'release/0.9' },
+        { id: 'admin-portal', name: 'admin-portal', path: 'admin-portal', branch: 'main', defaultHidden: true },
+        { id: 'docs-site', name: 'docs-site', path: 'docs-site', branch: 'chore/guides', defaultHidden: true },
+      ],
+      uiPrefs: createEmptyUiPrefs({
+        collapsedRepos: ['desktop-app'],
+        hiddenRepos: ['admin-portal', 'docs-site'],
+        hiddenItems: [],
+        startupExcludedItems: ['web-client:storybook'],
+        ptFilter: null,
+      }),
+      services: [
+        {
+          id: 'vite-web',
+          repo: 'web-client',
+          name: 'Web 前端',
+          command: 'pnpm dev',
+          cwd: 'web-client',
+          expectedPort: 5173,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
+          status: 'running',
+          activePort: 5174,
+          activeUrl: 'http://localhost:5174',
+          driftedFromPort: 5173,
+          external: false,
+          externalPid: null,
+          conflictKind: null,
+          conflictOwner: null,
+          errorSummary: null,
+        },
+        {
+          id: 'storybook',
+          repo: 'web-client',
+          name: 'Storybook',
+          command: 'pnpm storybook',
+          cwd: 'web-client',
+          expectedPort: 6006,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: false,
+          status: 'stopped',
+          activePort: null,
+          activeUrl: null,
+          driftedFromPort: null,
+          external: false,
+          externalPid: null,
+          conflictKind: null,
+          conflictOwner: null,
+          errorSummary: null,
+        },
+        {
+          id: 'gateway',
+          repo: 'api-gateway',
+          name: 'API 网关',
+          command: 'pnpm start:dev',
+          cwd: 'api-gateway',
+          expectedPort: 3000,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
+          status: 'running',
+          activePort: 3000,
+          activeUrl: 'http://localhost:3000',
+          driftedFromPort: null,
+          external: false,
+          externalPid: null,
+          conflictKind: null,
+          conflictOwner: null,
+          errorSummary: null,
+        },
+        {
+          id: 'worker',
+          repo: 'api-gateway',
+          name: 'Worker',
+          command: 'pnpm worker:dev',
+          cwd: 'api-gateway',
+          expectedPort: 3001,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
+          status: 'stopped',
+          activePort: null,
+          activeUrl: null,
+          driftedFromPort: null,
+          external: false,
+          externalPid: null,
+          conflictKind: null,
+          conflictOwner: null,
+          errorSummary: null,
+        },
+        {
+          id: 'admin-web',
+          repo: 'admin-portal',
+          name: '管理后台',
+          command: 'pnpm dev',
+          cwd: 'admin-portal',
+          expectedPort: 5180,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
+          status: 'stopped',
+          activePort: null,
+          activeUrl: null,
+          driftedFromPort: null,
+          external: false,
+          externalPid: null,
+          conflictKind: null,
+          conflictOwner: null,
+          errorSummary: null,
+        },
+        {
+          id: 'docs-dev',
+          repo: 'docs-site',
+          name: '文档站',
+          command: 'pnpm docs:dev',
+          cwd: 'docs-site',
+          expectedPort: 4321,
+          protocol: 'http',
+          stopCommand: '',
+          autoStart: true,
+          status: 'running',
+          activePort: 4321,
+          activeUrl: 'http://localhost:4321',
+          driftedFromPort: null,
+          external: false,
+          externalPid: null,
+          conflictKind: null,
+          conflictOwner: null,
+          errorSummary: null,
+        },
+      ],
+      deliveries: [
+        {
+          id: 'web-dist',
+          repo: 'web-client',
+          name: '静态站',
+          command: 'pnpm build',
+          cwd: 'web-client',
+          artifactPatterns: ['dist/**'],
+          status: 'idle',
+          durationMs: null,
+          durationText: null,
+          finishedAt: null,
+          artifact: null,
+          postActions: [
+            { id: 'preview-dist', label: '预览', kind: 'preview_static', target: 'dist' },
+          ],
+          errorSummary: null,
+        },
+        {
+          id: 'dmg',
+          repo: 'desktop-app',
+          name: '桌面端 DMG',
+          command: 'pnpm build:dmg',
+          cwd: 'desktop-app',
+          artifactPatterns: ['dist/*.dmg'],
+          status: 'delivered',
+          durationMs: 14200,
+          durationText: '14.2s',
+          finishedAt: new Date().toISOString(),
+          artifact: {
+            name: 'Acme-0.9.0.dmg',
+            path: '/Users/demo/acme-platform/desktop-app/dist/Acme-0.9.0.dmg',
+            relativePath: 'dist/Acme-0.9.0.dmg',
+            sizeBytes: 40265318,
+            sizeFormatted: '38.4M',
+            mtimeMs: Date.now(),
+            isAppBundle: false,
+          },
+          postActions: [
+            { id: 'install-app', label: '安装', kind: 'install_macos_app' },
+          ],
+          errorSummary: null,
+        },
+      ],
+      otherRunning: [
+        {
+          workspacePath: '/Users/demo/marketing',
+          projectName: 'marketing',
+          serviceId: 'web',
+          serviceName: 'Astro',
+          activePort: 4322,
+          activeUrl: 'http://localhost:4322',
         },
         {
           workspacePath: '/Users/demo/billing-api',
@@ -364,7 +662,14 @@ export function createDemoController(options = {}) {
 
   function getState(scenarioId) {
     const id = normalizeScenarioId(scenarioId ?? activeScenario);
-    return fixtures[id];
+    const state = fixtures[id];
+    if (!Array.isArray(state.repos)) {
+      state.repos = [];
+    }
+    if (!state.uiPrefs) {
+      state.uiPrefs = createEmptyUiPrefs();
+    }
+    return state;
   }
 
   function notify(reason) {
@@ -407,6 +712,37 @@ export function createDemoController(options = {}) {
     return state.deliveries.find((item) => item.id === itemId) ?? null;
   }
 
+  function isExcluded(state, service) {
+    const excluded = state.uiPrefs.startupExcludedItems;
+    const key = makeItemKey(service.repo, service.id);
+    return excluded.includes(key) || excluded.includes(service.id);
+  }
+
+  function isItemHidden(state, item) {
+    const hidden = state.uiPrefs.hiddenItems;
+    const key = makeItemKey(item.repo, item.id);
+    return hidden.includes(key) || hidden.includes(item.id);
+  }
+
+  function isRepoHidden(state, repoId) {
+    if (!repoId) {
+      return false;
+    }
+    return state.uiPrefs.hiddenRepos.includes(repoId);
+  }
+
+  function markServiceStopped(service) {
+    service.status = 'stopped';
+    service.activePort = null;
+    service.activeUrl = null;
+    service.driftedFromPort = null;
+    service.external = false;
+    service.externalPid = null;
+    service.conflictKind = null;
+    service.conflictOwner = null;
+    service.errorSummary = null;
+  }
+
   function markServiceRunning(service, port = null) {
     const nextPort = port ?? service.expectedPort ?? 3000;
     const drifted = service.expectedPort && nextPort !== service.expectedPort
@@ -423,63 +759,341 @@ export function createDemoController(options = {}) {
     service.errorSummary = null;
   }
 
-  function performServiceAction({ itemId, action, scenarioId } = {}) {
+  function scheduleServiceReady(id, targetId) {
+    schedule(() => {
+      const current = findService(getState(id), targetId);
+      if (current && current.status === 'starting') {
+        const driftedPort = (id === 'daily' && targetId === 'web')
+          || (id === 'multi-repo' && targetId === 'vite-web')
+          ? 5174
+          : null;
+        markServiceRunning(current, driftedPort);
+        notify(`demo:service-ready:${targetId}`);
+      }
+    }, 550);
+  }
+
+  function setExcludedState(state, key, autoStart) {
+    const next = new Set(state.uiPrefs.startupExcludedItems);
+    if (autoStart) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+    state.uiPrefs.startupExcludedItems = [...next];
+    for (const svc of state.services) {
+      const svcKey = makeItemKey(svc.repo, svc.id);
+      if (svcKey === key || svc.id === key) {
+        svc.autoStart = Boolean(autoStart);
+      }
+    }
+  }
+
+  function updateUiPrefs({ patch = {}, scenarioId } = {}) {
     const id = normalizeScenarioId(scenarioId ?? activeScenario);
     activeScenario = id;
     const state = getState(id);
+    const p = patch && typeof patch === 'object' ? patch : {};
+    const repoIds = state.repos.map((r) => r.id);
+
+    if (p.reset) {
+      const fresh = createScenarioFixtures()[id];
+      state.uiPrefs = clone(fresh.uiPrefs);
+      // Sync service autoStart flags back to fresh defaults
+      for (const svc of state.services) {
+        const svcKey = makeItemKey(svc.repo, svc.id);
+        svc.autoStart = !state.uiPrefs.startupExcludedItems.includes(svcKey);
+      }
+      notify('demo:ui-prefs-reset');
+      return getProjectView(id);
+    }
+
+    const prefs = state.uiPrefs;
+
+    if (Array.isArray(p.collapsedRepos)) {
+      prefs.collapsedRepos = dedupeStrings(p.collapsedRepos);
+    }
+    if (Array.isArray(p.hiddenRepos)) {
+      prefs.hiddenRepos = dedupeStrings(p.hiddenRepos);
+    }
+    if (Array.isArray(p.hiddenItems)) {
+      prefs.hiddenItems = dedupeStrings(p.hiddenItems);
+    }
+    if (Array.isArray(p.startupExcludedItems)) {
+      prefs.startupExcludedItems = dedupeStrings(p.startupExcludedItems);
+      for (const svc of state.services) {
+        const svcKey = makeItemKey(svc.repo, svc.id);
+        svc.autoStart = !prefs.startupExcludedItems.includes(svcKey)
+          && !prefs.startupExcludedItems.includes(svc.id);
+      }
+    }
+
+    if (p.ptFilter === null || p.ptFilter === 'service' || p.ptFilter === 'delivery') {
+      prefs.ptFilter = p.ptFilter;
+    }
+
+    if (Array.isArray(p.onlyRepos)) {
+      const keep = new Set(dedupeStrings(p.onlyRepos));
+      prefs.hiddenRepos = repoIds.filter((repoId) => !keep.has(repoId));
+      prefs.collapsedRepos = prefs.collapsedRepos.filter((repoId) => !keep.has(repoId));
+    }
+
+    if (Array.isArray(p.showRepos)) {
+      const show = new Set(dedupeStrings(p.showRepos));
+      prefs.hiddenRepos = prefs.hiddenRepos.filter((repoId) => !show.has(repoId));
+    }
+
+    if (Array.isArray(p.hideRepos)) {
+      prefs.hiddenRepos = dedupeStrings([...prefs.hiddenRepos, ...p.hideRepos]);
+    }
+
+    if (Array.isArray(p.collapseRepos)) {
+      prefs.collapsedRepos = dedupeStrings([...prefs.collapsedRepos, ...p.collapseRepos]);
+    }
+
+    if (Array.isArray(p.expandRepos)) {
+      const expand = new Set(dedupeStrings(p.expandRepos));
+      prefs.collapsedRepos = prefs.collapsedRepos.filter((repoId) => !expand.has(repoId));
+    }
+
+    if (Array.isArray(p.hideItems)) {
+      prefs.hiddenItems = dedupeStrings([...prefs.hiddenItems, ...p.hideItems]);
+    }
+
+    if (Array.isArray(p.showItems)) {
+      const show = new Set(dedupeStrings(p.showItems));
+      prefs.hiddenItems = prefs.hiddenItems.filter((itemKey) => !show.has(itemKey));
+    }
+
+    if (p.setAutoStart && typeof p.setAutoStart === 'object' && !Array.isArray(p.setAutoStart)) {
+      if (typeof p.setAutoStart.key === 'string' && typeof p.setAutoStart.autoStart === 'boolean') {
+        setExcludedState(state, p.setAutoStart.key, p.setAutoStart.autoStart);
+      } else {
+        for (const [key, enabled] of Object.entries(p.setAutoStart)) {
+          if (typeof enabled === 'boolean') {
+            setExcludedState(state, key, enabled);
+          }
+        }
+      }
+    }
+
+    prefs.updatedAt = new Date().toISOString();
+    notify('demo:ui-prefs-update');
+    return getProjectView(id);
+  }
+
+  function updateItem({ kind, item, autoStart, restart = false, scenarioId } = {}) {
+    const id = normalizeScenarioId(scenarioId ?? activeScenario);
+    activeScenario = id;
+    const state = getState(id);
+    const normalizedKind = kind === 'delivery' ? 'delivery' : 'service';
+
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id.trim()) {
+      return { ok: false, error: '无效的运行项标识', view: getProjectView(id) };
+    }
+
+    const nextName = typeof item.name === 'string' ? item.name.trim() : '';
+    const nextCommand = typeof item.command === 'string' ? item.command.trim() : '';
+    if (!nextName || !nextCommand) {
+      return { ok: false, error: '名称和脚本不能为空', view: getProjectView(id) };
+    }
+
+    if (normalizedKind === 'service') {
+      const target = findService(state, item.id);
+      if (!target) {
+        return { ok: false, error: '未找到服务项', view: getProjectView(id) };
+      }
+      target.name = nextName;
+      target.command = nextCommand;
+      if (item.cwd !== undefined) {
+        target.cwd = typeof item.cwd === 'string' && item.cwd.trim() ? item.cwd.trim() : '.';
+      }
+      if (item.expectedPort !== undefined) {
+        const parsed = item.expectedPort === null || item.expectedPort === ''
+          ? null
+          : Number.parseInt(String(item.expectedPort), 10);
+        target.expectedPort = Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : null;
+      }
+      if (item.protocol !== undefined) {
+        target.protocol = item.protocol === 'tcp' ? 'tcp' : 'http';
+      }
+      if (item.stopCommand !== undefined) {
+        target.stopCommand = typeof item.stopCommand === 'string' ? item.stopCommand.trim() : '';
+      }
+      if (autoStart !== undefined) {
+        const key = makeItemKey(target.repo, target.id);
+        setExcludedState(state, key, Boolean(autoStart));
+        state.uiPrefs.updatedAt = new Date().toISOString();
+      }
+      if (restart && target.status === 'running') {
+        target.status = 'starting';
+        target.errorSummary = null;
+        notify(`demo:service-restarting:${target.id}`);
+        scheduleServiceReady(id, target.id);
+      } else {
+        notify(`demo:item-update:${target.id}`);
+      }
+      return { ok: true, view: getProjectView(id) };
+    }
+
+    const target = findDelivery(state, item.id);
+    if (!target) {
+      return { ok: false, error: '未找到交付项', view: getProjectView(id) };
+    }
+    target.name = nextName;
+    target.command = nextCommand;
+    if (item.cwd !== undefined) {
+      target.cwd = typeof item.cwd === 'string' && item.cwd.trim() ? item.cwd.trim() : '.';
+    }
+    if (item.artifactPatterns !== undefined) {
+      if (Array.isArray(item.artifactPatterns)) {
+        target.artifactPatterns = dedupeStrings(item.artifactPatterns);
+      } else if (typeof item.artifactPatterns === 'string') {
+        target.artifactPatterns = dedupeStrings(item.artifactPatterns.split(','));
+      }
+    }
+    notify(`demo:item-update:${target.id}`);
+    return { ok: true, view: getProjectView(id) };
+  }
+
+  function performServiceAction({ itemId, action, repoId, repoIds, scenarioId } = {}) {
+    const id = normalizeScenarioId(scenarioId ?? activeScenario);
+    activeScenario = id;
+    const state = getState(id);
+    let skippedCount = 0;
+    let stoppedCount = 0;
+    let startedCount = 0;
 
     if (action === 'start_all') {
       for (const service of state.services) {
         if (service.status === 'stopped' || service.status === 'error') {
           service.status = 'starting';
           service.errorSummary = null;
-          const targetId = service.id;
-          schedule(() => {
-            const current = findService(getState(id), targetId);
-            if (current && current.status === 'starting') {
-              markServiceRunning(current);
-              notify(`demo:service-ready:${targetId}`);
-            }
-          }, 550);
+          startedCount += 1;
+          scheduleServiceReady(id, service.id);
         }
       }
       notify('demo:service-start-all');
-      return { ok: true, view: getProjectView(id) };
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
     }
 
     if (action === 'stop_all') {
       for (const service of state.services) {
-        service.status = 'stopped';
-        service.activePort = null;
-        service.activeUrl = null;
-        service.driftedFromPort = null;
-        service.external = false;
-        service.externalPid = null;
-        service.conflictKind = null;
-        service.conflictOwner = null;
-        service.errorSummary = null;
+        if (service.status === 'running' || service.status === 'starting') {
+          stoppedCount += 1;
+        }
+        markServiceStopped(service);
       }
       notify('demo:service-stop-all');
-      return { ok: true, view: getProjectView(id) };
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
+    }
+
+    if (action === 'start_visible') {
+      for (const service of state.services) {
+        if (isRepoHidden(state, service.repo) || isItemHidden(state, service)) {
+          continue;
+        }
+        if (service.status !== 'stopped' && service.status !== 'error') {
+          continue;
+        }
+        if (isExcluded(state, service)) {
+          skippedCount += 1;
+          continue;
+        }
+        service.status = 'starting';
+        service.errorSummary = null;
+        startedCount += 1;
+        scheduleServiceReady(id, service.id);
+      }
+      notify('demo:service-start-visible');
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
+    }
+
+    if (action === 'stop_visible') {
+      for (const service of state.services) {
+        if (isRepoHidden(state, service.repo)) {
+          continue;
+        }
+        if (service.status === 'running' || service.status === 'starting') {
+          markServiceStopped(service);
+          stoppedCount += 1;
+        }
+      }
+      notify('demo:service-stop-visible');
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
+    }
+
+    if (action === 'start_repo') {
+      const targetRepos = new Set(
+        Array.isArray(repoIds) && repoIds.length > 0
+          ? dedupeStrings(repoIds)
+          : (repoId ? [repoId] : []),
+      );
+      for (const service of state.services) {
+        if (!targetRepos.has(service.repo) || isItemHidden(state, service)) {
+          continue;
+        }
+        if (service.status !== 'stopped' && service.status !== 'error') {
+          continue;
+        }
+        if (isExcluded(state, service)) {
+          skippedCount += 1;
+          continue;
+        }
+        service.status = 'starting';
+        service.errorSummary = null;
+        startedCount += 1;
+        scheduleServiceReady(id, service.id);
+      }
+      notify('demo:service-start-repo');
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
+    }
+
+    if (action === 'stop_repo') {
+      const targetRepos = new Set(
+        Array.isArray(repoIds) && repoIds.length > 0
+          ? dedupeStrings(repoIds)
+          : (repoId ? [repoId] : []),
+      );
+      for (const service of state.services) {
+        if (!targetRepos.has(service.repo)) {
+          continue;
+        }
+        if (service.status === 'running' || service.status === 'starting') {
+          markServiceStopped(service);
+          stoppedCount += 1;
+        }
+      }
+      notify('demo:service-stop-repo');
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
+    }
+
+    if (action === 'stop_hidden') {
+      for (const service of state.services) {
+        if (!isRepoHidden(state, service.repo)) {
+          continue;
+        }
+        if (service.status === 'running' || service.status === 'starting') {
+          markServiceStopped(service);
+          stoppedCount += 1;
+        }
+      }
+      notify('demo:service-stop-hidden');
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
     }
 
     const service = findService(state, itemId);
     if (!service) {
-      return { ok: false, error: '未找到服务项', view: getProjectView(id) };
+      return { ok: false, error: '未找到服务项', skippedCount, stoppedCount, view: getProjectView(id) };
     }
 
     if (action === 'stop') {
-      service.status = 'stopped';
-      service.activePort = null;
-      service.activeUrl = null;
-      service.driftedFromPort = null;
-      service.external = false;
-      service.externalPid = null;
-      service.conflictKind = null;
-      service.conflictOwner = null;
-      service.errorSummary = null;
+      if (service.status === 'running' || service.status === 'starting') {
+        stoppedCount = 1;
+      }
+      markServiceStopped(service);
       notify(`demo:service-stop:${itemId}`);
-      return { ok: true, view: getProjectView(id) };
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
     }
 
     if (action === 'start' || action === 'restart' || action === 'release_and_start') {
@@ -489,19 +1103,13 @@ export function createDemoController(options = {}) {
       service.external = false;
       service.externalPid = null;
       service.errorSummary = null;
+      startedCount = 1;
       notify(`demo:service-starting:${itemId}`);
-      schedule(() => {
-        const current = findService(getState(id), itemId);
-        if (current && current.status === 'starting') {
-          const driftedPort = id === 'daily' && itemId === 'web' ? 5174 : null;
-          markServiceRunning(current, driftedPort);
-          notify(`demo:service-ready:${itemId}`);
-        }
-      }, 650);
-      return { ok: true, view: getProjectView(id) };
+      scheduleServiceReady(id, itemId);
+      return { ok: true, startedCount, skippedCount, stoppedCount, view: getProjectView(id) };
     }
 
-    return { ok: false, error: `不支持的操作: ${action}`, view: getProjectView(id) };
+    return { ok: false, error: `不支持的操作: ${action}`, skippedCount, stoppedCount, view: getProjectView(id) };
   }
 
   function performDeliveryAction({ itemId, action, postActionId, scenarioId } = {}) {
@@ -522,7 +1130,7 @@ export function createDemoController(options = {}) {
         if (!current || current.status !== 'building') {
           return;
         }
-        const isSite = current.id === 'site';
+        const isSite = current.id === 'site' || current.id === 'web-dist';
         const isApp = current.id === 'app';
         current.status = 'delivered';
         current.durationMs = isSite ? 4100 : 12800;
@@ -644,6 +1252,8 @@ export function createDemoController(options = {}) {
     const state = getState(id);
     const freshDaily = createScenarioFixtures().daily;
     state.registered = true;
+    state.repos = [];
+    state.uiPrefs = createEmptyUiPrefs();
     state.services = freshDaily.services.map((service) => ({
       ...service,
       status: 'stopped',
@@ -739,12 +1349,18 @@ export function createDemoController(options = {}) {
       };
     }
     if (mode === 'sync') {
+      const isMulti = state.repos.length > 1;
       return {
         title: `AI 同步 · ${state.displayName}`,
-        prompt: [
-          `请检查项目 ${state.workspacePath} 当前的脚本、端口与打包配置。`,
-          '对比已注册项并通过 runner_upsert_item / runner_remove_item 同步 AGY Runner。',
-        ].join('\n'),
+        prompt: isMulti
+          ? [
+              `请扫描 ${state.workspacePath} 下的子仓库与 .agents/agy-runner.json。`,
+              '更新 repos[]、repo 归属与默认 autoStart，并通过 runner_register_project / runner_upsert_item / runner_remove_item 同步到 AGY Runner。',
+            ].join('\n')
+          : [
+              `请检查项目 ${state.workspacePath} 当前的脚本、端口与打包配置。`,
+              '对比已注册项并通过 runner_upsert_item / runner_remove_item 同步 AGY Runner。',
+            ].join('\n'),
       };
     }
     const target = kind === 'delivery'
@@ -757,6 +1373,7 @@ export function createDemoController(options = {}) {
       prompt: [
         `AGY Runner 任务失败，请定位根因并完成自愈闭环：`,
         `- 项目: ${state.workspacePath}`,
+        target?.repo ? `- 子仓库: ${target.repo}` : null,
         `- 类型: ${kind === 'delivery' ? 'delivery' : 'service'}`,
         `- 名称: ${label}`,
         `- 命令: ${target?.command ?? '(unknown)'}`,
@@ -765,7 +1382,7 @@ export function createDemoController(options = {}) {
         tail,
         '',
         '修复后请调用 runner_upsert_item（如命令或端口有变更）并调用 runner_trigger_item 重跑验证至成功。',
-      ].join('\n'),
+      ].filter((line) => line !== null).join('\n'),
     };
   }
 
@@ -775,6 +1392,8 @@ export function createDemoController(options = {}) {
     selectScenario,
     reset,
     getProjectView,
+    updateUiPrefs,
+    updateItem,
     performServiceAction,
     performDeliveryAction,
     performGlobalAction,

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { readJsonFile, resolveDaemonInfoPath, resolveDataDir } from '../../src/core/paths.mjs';
 import { createProcessManager } from '../../src/core/process-manager.mjs';
 import { createRegistryStore } from '../../src/core/registry-store.mjs';
+import { createUiPrefsStore } from '../../src/core/ui-prefs-store.mjs';
 
 function isZhLanguage(lang) {
   return typeof lang !== 'string' || !lang.trim() || lang.trim().toLowerCase().startsWith('zh');
@@ -43,7 +44,18 @@ function runMacOpen(args) {
   });
 }
 
-function buildOfflineView(project, workspacePath) {
+function buildOfflineView(project, workspacePath, uiPrefsStore = null) {
+  const uiPrefs = uiPrefsStore
+    ? uiPrefsStore.getPrefs(workspacePath, project)
+    : {
+        schemaVersion: 1,
+        updatedAt: null,
+        collapsedRepos: [],
+        hiddenRepos: [],
+        hiddenItems: [],
+        startupExcludedItems: [],
+        ptFilter: null,
+      };
   if (!project) {
     return {
       registered: false,
@@ -53,6 +65,8 @@ function buildOfflineView(project, workspacePath) {
       isWorktree: false,
       inheritedFrom: null,
       inheritedName: null,
+      repos: [],
+      uiPrefs,
       services: [],
       deliveries: [],
       otherRunning: [],
@@ -66,10 +80,17 @@ function buildOfflineView(project, workspacePath) {
     isWorktree: Boolean(project.isWorktree),
     inheritedFrom: project.inheritedFrom ?? null,
     inheritedName: project.inheritedName ?? null,
+    repos: Array.isArray(project.repos) ? project.repos : [],
+    uiPrefs,
     services: (Array.isArray(project.services) ? project.services : []).map((svc) => ({
       id: svc.id,
       name: svc.name,
       command: svc.command,
+      cwd: svc.cwd ?? null,
+      protocol: svc.protocol ?? null,
+      stopCommand: svc.stopCommand ?? null,
+      repo: svc.repo ?? null,
+      autoStart: svc.autoStart !== false,
       expectedPort: svc.expectedPort ?? null,
       status: 'stopped',
       activePort: null,
@@ -85,6 +106,9 @@ function buildOfflineView(project, workspacePath) {
       id: del.id,
       name: del.name,
       command: del.command,
+      cwd: del.cwd ?? null,
+      artifactPatterns: Array.isArray(del.artifactPatterns) ? del.artifactPatterns : [],
+      repo: del.repo ?? null,
       status: 'idle',
       durationMs: null,
       durationText: null,
@@ -95,6 +119,26 @@ function buildOfflineView(project, workspacePath) {
     })),
     otherRunning: [],
   };
+}
+
+function isItemHidden(item, uiPrefs) {
+  if (!uiPrefs) return false;
+  const hiddenRepos = new Set(Array.isArray(uiPrefs.hiddenRepos) ? uiPrefs.hiddenRepos : []);
+  const hiddenItems = new Set(Array.isArray(uiPrefs.hiddenItems) ? uiPrefs.hiddenItems : []);
+  if (item.repo && hiddenRepos.has(item.repo)) return true;
+  if (hiddenItems.has(item.id)) return true;
+  if (item.repo && hiddenItems.has(`${item.repo}:${item.id}`)) return true;
+  return false;
+}
+
+function buildRepoNameMap(view) {
+  const map = new Map();
+  for (const repo of Array.isArray(view?.repos) ? view.repos : []) {
+    if (repo?.id) {
+      map.set(repo.id, repo.name || repo.id);
+    }
+  }
+  return map;
 }
 
 function normalizeWorkspaceCandidate(raw) {
@@ -213,8 +257,27 @@ function summarizeBadge(view, isZh) {
   };
 }
 
-function buildHeaderActions(isZh) {
-  return [
+function buildHeaderActions(isZh, { registered = false, ptFilter = null } = {}) {
+  const actions = [];
+  if (registered) {
+    actions.push(
+      {
+        id: 'filter:service',
+        label: isZh ? '运行' : 'Run',
+        icon: 'server',
+        ...(ptFilter === 'service' ? { tone: 'active' } : {}),
+        tooltip: isZh ? '仅显示运行项（再次点击恢复全部）' : 'Filter services',
+      },
+      {
+        id: 'filter:delivery',
+        label: isZh ? '交付' : 'Build',
+        icon: 'package',
+        ...(ptFilter === 'delivery' ? { tone: 'active' } : {}),
+        tooltip: isZh ? '仅显示交付项（再次点击恢复全部）' : 'Filter deliveries',
+      },
+    );
+  }
+  actions.push(
     {
       id: 'open-panel',
       label: isZh ? '面板' : 'Panel',
@@ -227,10 +290,11 @@ function buildHeaderActions(isZh) {
       icon: 'refresh',
       tooltip: isZh ? '刷新' : 'Refresh',
     },
-  ];
+  );
+  return actions;
 }
 
-function buildServiceRow(svc, isZh) {
+function buildServiceRow(svc, isZh, { repoPrefix = '' } = {}) {
   const portNum = svc.activePort ?? svc.expectedPort;
   const baseName = svc.name || svc.id;
   let title = portNum ? `${baseName} :${portNum}` : baseName;
@@ -322,7 +386,7 @@ function buildServiceRow(svc, isZh) {
 
   return {
     id: svc.id,
-    title,
+    title: repoPrefix ? `${repoPrefix}${title}` : title,
     icon,
     ...(iconTone !== 'neutral' ? { iconTone } : {}),
     titleActionId: 'open-panel',
@@ -332,7 +396,7 @@ function buildServiceRow(svc, isZh) {
   };
 }
 
-function buildDeliveryRow(del, isZh) {
+function buildDeliveryRow(del, isZh, { repoPrefix = '' } = {}) {
   const baseName = del.name || del.id;
   let title = baseName;
   let icon = 'package';
@@ -399,7 +463,7 @@ function buildDeliveryRow(del, isZh) {
 
   return {
     id: del.id,
-    title,
+    title: repoPrefix ? `${repoPrefix}${title}` : title,
     icon,
     ...(iconTone !== 'neutral' ? { iconTone } : {}),
     titleActionId: 'open-panel',
@@ -444,11 +508,12 @@ export function createSlotProviderHandler(deps = {}) {
   };
 
   const getStore = (dataDir) => deps.registryStore || createRegistryStore({ dataDir });
-  const getProcessManager = (registryStore, dataDir) => {
+  const getUiPrefsStore = (dataDir) => deps.uiPrefsStore || createUiPrefsStore({ dataDir });
+  const getProcessManager = (registryStore, dataDir, uiPrefsStore) => {
     if (typeof deps.processManagerFactory === 'function') {
-      return deps.processManagerFactory({ registryStore, dataDir });
+      return deps.processManagerFactory({ registryStore, dataDir, uiPrefsStore });
     }
-    return createProcessManager({ registryStore, dataDir });
+    return createProcessManager({ registryStore, dataDir, uiPrefsStore });
   };
 
   const loadProjectView = async (workspacePath, dataDir) => {
@@ -460,7 +525,7 @@ export function createSlotProviderHandler(deps = {}) {
       return daemonRes.data.view;
     }
     const project = getStore(dataDir).getProject(workspacePath);
-    return buildOfflineView(project, workspacePath);
+    return buildOfflineView(project, workspacePath, getUiPrefsStore(dataDir));
   };
 
   const triggerItem = async (workspacePath, itemId, action, dataDir) => {
@@ -481,7 +546,7 @@ export function createSlotProviderHandler(deps = {}) {
     }
 
     const store = getStore(dataDir);
-    const pm = getProcessManager(store, dataDir);
+    const pm = getProcessManager(store, dataDir, getUiPrefsStore(dataDir));
     let result;
     if (action === 'build') {
       result = await pm.runDelivery(workspacePath, itemId);
@@ -518,7 +583,9 @@ export function createSlotProviderHandler(deps = {}) {
 
         const view = await loadProjectView(workspacePath, dataDir);
         const { badge, badgeTone } = summarizeBadge(view, isZh);
-        const headerActions = buildHeaderActions(isZh);
+        const uiPrefs = view?.uiPrefs || {};
+        const ptFilter = uiPrefs.ptFilter === 'service' || uiPrefs.ptFilter === 'delivery' ? uiPrefs.ptFilter : null;
+        const headerActions = buildHeaderActions(isZh, { registered: Boolean(view?.registered), ptFilter });
 
         if (!view?.registered) {
           return {
@@ -554,12 +621,39 @@ export function createSlotProviderHandler(deps = {}) {
           };
         }
 
-        const services = Array.isArray(view.services) ? view.services : [];
-        const deliveries = Array.isArray(view.deliveries) ? view.deliveries : [];
-        const rows = [
-          ...services.map((svc) => buildServiceRow(svc, isZh)),
-          ...deliveries.map((del) => buildDeliveryRow(del, isZh)),
-        ];
+        const repos = Array.isArray(view.repos) ? view.repos : [];
+        const isMultiRepo = repos.length > 1;
+        const repoNameMap = buildRepoNameMap(view);
+        const services = (Array.isArray(view.services) ? view.services : []).filter((svc) => !isItemHidden(svc, uiPrefs));
+        const deliveries = (Array.isArray(view.deliveries) ? view.deliveries : []).filter((del) => !isItemHidden(del, uiPrefs));
+        const rows = [];
+        if (ptFilter !== 'delivery') {
+          for (const svc of services) {
+            const repoPrefix = isMultiRepo && svc.repo ? `[${repoNameMap.get(svc.repo) || svc.repo}] ` : '';
+            rows.push(buildServiceRow(svc, isZh, { repoPrefix }));
+          }
+        }
+        if (ptFilter !== 'service') {
+          for (const del of deliveries) {
+            const repoPrefix = isMultiRepo && del.repo ? `[${repoNameMap.get(del.repo) || del.repo}] ` : '';
+            rows.push(buildDeliveryRow(del, isZh, { repoPrefix }));
+          }
+        }
+        if (isMultiRepo) {
+          const hiddenRepoSet = new Set(Array.isArray(uiPrefs.hiddenRepos) ? uiPrefs.hiddenRepos : []);
+          const hiddenCount = repos.filter((r) => hiddenRepoSet.has(r.id)).length;
+          if (hiddenCount > 0) {
+            rows.push({
+              id: 'hidden-repos',
+              title: isZh ? `+${hiddenCount} 仓已隐藏` : `+${hiddenCount} hidden`,
+              icon: 'panel',
+              titleActionId: 'open-panel',
+              tooltip: isZh ? '点击打开面板管理显示' : 'Open panel to manage hidden repos',
+              badges: [],
+              actions: [],
+            });
+          }
+        }
 
         return {
           id,
@@ -595,6 +689,44 @@ export function createSlotProviderHandler(deps = {}) {
             message: isZh ? '已刷新' : 'Refreshed',
             refresh: true,
           };
+        }
+
+        if (actionId === 'filter:service' || actionId === 'filter:delivery') {
+          if (!workspacePath) {
+            return {
+              id,
+              ok: false,
+              error: isZh ? '缺少工作区路径' : 'Missing workspace path',
+              refresh: false,
+            };
+          }
+          const target = actionId === 'filter:service' ? 'service' : 'delivery';
+          const view = await loadProjectView(workspacePath, dataDir);
+          const currentFilter = view?.uiPrefs?.ptFilter === 'service' || view?.uiPrefs?.ptFilter === 'delivery'
+            ? view.uiPrefs.ptFilter
+            : null;
+          const nextFilter = currentFilter === target ? null : target;
+          const patch = { ptFilter: nextFilter };
+          const daemonRes = await callDaemon(
+            'set-view',
+            { workspacePath, patch },
+            { dataDir, fetchImpl, timeoutMs: 3000 },
+          );
+          if (daemonRes.available) {
+            if (daemonRes.data?.ok === false) {
+              return {
+                id,
+                ok: false,
+                error: daemonRes.data.error || (isZh ? '筛选失败' : 'Filter failed'),
+                refresh: false,
+              };
+            }
+            return { id, ok: true, refresh: true };
+          }
+          const store = getStore(dataDir);
+          const project = store.getProject(workspacePath);
+          getUiPrefsStore(dataDir).updatePrefs(workspacePath, patch, project);
+          return { id, ok: true, refresh: true };
         }
 
         if (actionId === 'ai-register') {

@@ -4,11 +4,24 @@ import { fileURLToPath } from 'node:url';
 import { readJsonFile, resolveDaemonInfoPath, resolveDataDir } from '../src/core/paths.mjs';
 import { createProcessManager } from '../src/core/process-manager.mjs';
 import { createRegistryStore } from '../src/core/registry-store.mjs';
+import { createUiPrefsStore } from '../src/core/ui-prefs-store.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = {
   name: 'agy-runner',
   version: '0.1.0',
+};
+
+const REPO_SCHEMA = {
+  type: 'object',
+  additionalProperties: true,
+  required: ['id', 'name', 'path'],
+  properties: {
+    id: { type: 'string', description: 'Stable identifier for the repo/subproject (e.g. web-client).' },
+    name: { type: 'string', description: 'Short display name.' },
+    path: { type: 'string', description: 'Path relative to workspacePath (e.g. apps/web-client or web-client).' },
+    defaultHidden: { type: 'boolean', description: 'Optional: hide this repo by default on first open.' },
+  },
 };
 
 const SERVICE_SCHEMA = {
@@ -20,6 +33,8 @@ const SERVICE_SCHEMA = {
     name: { type: 'string', description: 'Short display name (e.g. Frontend, API).' },
     command: { type: 'string', description: 'Shell command to launch the persistent service.' },
     cwd: { type: 'string', description: 'Working directory relative to workspacePath or absolute.' },
+    repo: { type: 'string', description: 'Optional owning repo.id for multi-repo grouping.' },
+    autoStart: { type: 'boolean', description: 'Whether this service starts with start_visible/repo start (default true).' },
     stopCommand: { type: 'string', description: 'Optional custom stop command if signals are insufficient.' },
     expectedPort: { type: 'number', description: 'Expected TCP/HTTP port.' },
     protocol: { type: 'string', enum: ['http', 'tcp'], description: 'Readiness probe protocol.' },
@@ -39,6 +54,7 @@ const DELIVERY_SCHEMA = {
     name: { type: 'string', description: 'Short display name (e.g. DMG, Web Dist).' },
     command: { type: 'string', description: 'Shell command that builds the deliverable artifact.' },
     cwd: { type: 'string', description: 'Working directory relative to workspacePath or absolute.' },
+    repo: { type: 'string', description: 'Optional owning repo.id for multi-repo grouping.' },
     artifactPatterns: {
       type: 'array',
       items: { type: 'string' },
@@ -88,6 +104,7 @@ export const MCP_TOOLS = [
       properties: {
         workspacePath: { type: 'string', description: 'Project root directory or file:// URI.' },
         displayName: { type: 'string', description: 'Human-readable project name.' },
+        repos: { type: 'array', items: REPO_SCHEMA, description: 'Optional multi-repo or monorepo logical subproject groups.' },
         services: { type: 'array', items: SERVICE_SCHEMA },
         deliveries: { type: 'array', items: DELIVERY_SCHEMA },
       },
@@ -148,15 +165,85 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'runner_control_scope',
+    description: 'Batch-control services by visibility or repo scope (start_visible, stop_visible, start_repos, stop_repos, restart_repos, stop_all_global).',
+    inputSchema: {
+      type: 'object',
+      required: ['workspacePath', 'action'],
+      properties: {
+        workspacePath: { type: 'string', description: 'Project root directory or file:// URI.' },
+        action: {
+          type: 'string',
+          enum: ['start_visible', 'stop_visible', 'start_repos', 'stop_repos', 'restart_repos', 'stop_all_global'],
+        },
+        repoIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Target repo IDs (used for start_repos, stop_repos, restart_repos).',
+        },
+        respectAutoStart: {
+          type: 'boolean',
+          description: 'Skip services excluded from auto-start (default true).',
+        },
+        forceReleasePort: {
+          type: 'boolean',
+          description: 'Force-release conflicting ports before starting (default false).',
+        },
+      },
+    },
+  },
+  {
+    name: 'runner_set_view',
+    description: 'Update local UI view preferences (visible/hidden/collapsed repos, auto-start overrides, or reset) and sync Sidecar + Powertools.',
+    inputSchema: {
+      type: 'object',
+      required: ['workspacePath'],
+      properties: {
+        workspacePath: { type: 'string', description: 'Project root directory or file:// URI.' },
+        onlyRepos: { type: 'array', items: { type: 'string' }, description: 'Show only these repo IDs and hide all others.' },
+        showRepos: { type: 'array', items: { type: 'string' }, description: 'Unhide these repo IDs.' },
+        hideRepos: { type: 'array', items: { type: 'string' }, description: 'Hide these repo IDs.' },
+        collapseRepos: { type: 'array', items: { type: 'string' }, description: 'Collapse these repo IDs.' },
+        expandRepos: { type: 'array', items: { type: 'string' }, description: 'Expand these repo IDs.' },
+        setAutoStart: {
+          type: 'object',
+          additionalProperties: { type: 'boolean' },
+          description: 'Map of item key (`repoId:itemId` or `itemId`) to boolean auto-start participation.',
+        },
+        reset: { type: 'boolean', description: 'Reset local UI preferences to project defaults.' },
+      },
+    },
+  },
 ];
 
 const VALID_TRIGGER_ACTIONS = new Set(['start', 'stop', 'restart', 'build', 'release_and_start']);
+const VALID_SCOPE_ACTIONS = new Set([
+  'start_visible',
+  'stop_visible',
+  'start_repos',
+  'stop_repos',
+  'restart_repos',
+  'stop_all_global',
+]);
+const STOP_ONLY_SCOPE_ACTIONS = new Set(['stop_visible', 'stop_repos', 'stop_all_global']);
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function buildOfflineView(project, workspacePath) {
+function buildOfflineView(project, workspacePath, uiPrefsStore = null) {
+  const uiPrefs = uiPrefsStore
+    ? uiPrefsStore.getPrefs(workspacePath, project)
+    : {
+        schemaVersion: 1,
+        updatedAt: null,
+        collapsedRepos: [],
+        hiddenRepos: [],
+        hiddenItems: [],
+        startupExcludedItems: [],
+        ptFilter: null,
+      };
   if (!project) {
     return {
       registered: false,
@@ -166,6 +253,8 @@ function buildOfflineView(project, workspacePath) {
       isWorktree: false,
       inheritedFrom: null,
       inheritedName: null,
+      repos: [],
+      uiPrefs,
       services: [],
       deliveries: [],
       otherRunning: [],
@@ -179,10 +268,17 @@ function buildOfflineView(project, workspacePath) {
     isWorktree: Boolean(project.isWorktree),
     inheritedFrom: project.inheritedFrom ?? null,
     inheritedName: project.inheritedName ?? null,
+    repos: Array.isArray(project.repos) ? project.repos : [],
+    uiPrefs,
     services: (Array.isArray(project.services) ? project.services : []).map((svc) => ({
       id: svc.id,
       name: svc.name,
       command: svc.command,
+      cwd: svc.cwd ?? null,
+      protocol: svc.protocol ?? null,
+      stopCommand: svc.stopCommand ?? null,
+      repo: svc.repo ?? null,
+      autoStart: svc.autoStart !== false,
       expectedPort: svc.expectedPort ?? null,
       status: 'stopped',
       activePort: null,
@@ -198,6 +294,9 @@ function buildOfflineView(project, workspacePath) {
       id: del.id,
       name: del.name,
       command: del.command,
+      cwd: del.cwd ?? null,
+      artifactPatterns: Array.isArray(del.artifactPatterns) ? del.artifactPatterns : [],
+      repo: del.repo ?? null,
       status: 'idle',
       durationMs: null,
       durationText: null,
@@ -387,6 +486,8 @@ export function createMcpServer(deps = {}) {
   const fetchImpl = deps.fetchImpl || fetch;
   let cachedRegistryStore = deps.registryStore || null;
   let cachedRegistryDir = deps.registryStore ? resolveDir() : null;
+  let cachedUiPrefsStore = deps.uiPrefsStore || null;
+  let cachedUiPrefsDir = deps.uiPrefsStore ? resolveDir() : null;
 
   const getRegistryStore = () => {
     const dir = resolveDir();
@@ -397,11 +498,20 @@ export function createMcpServer(deps = {}) {
     return cachedRegistryStore;
   };
 
-  const makeProcessManager = (registryStore, dataDir) => {
-    if (typeof deps.processManagerFactory === 'function') {
-      return deps.processManagerFactory({ registryStore, dataDir });
+  const getUiPrefsStore = () => {
+    const dir = resolveDir();
+    if (!cachedUiPrefsStore || cachedUiPrefsDir !== dir) {
+      cachedUiPrefsStore = deps.uiPrefsStore || createUiPrefsStore({ dataDir: dir });
+      cachedUiPrefsDir = dir;
     }
-    return createProcessManager({ registryStore, dataDir });
+    return cachedUiPrefsStore;
+  };
+
+  const makeProcessManager = (registryStore, dataDir, uiPrefsStore) => {
+    if (typeof deps.processManagerFactory === 'function') {
+      return deps.processManagerFactory({ registryStore, dataDir, uiPrefsStore });
+    }
+    return createProcessManager({ registryStore, dataDir, uiPrefsStore });
   };
 
   const invokeDaemon = (op, payload, timeoutMs) =>
@@ -411,6 +521,7 @@ export function createMcpServer(deps = {}) {
     const args = isPlainObject(rawArgs) ? rawArgs : {};
     const dataDir = resolveDir();
     const store = getRegistryStore();
+    const uiPrefsStore = getUiPrefsStore();
 
     if (name === 'runner_get_project') {
       const workspacePath = requireString(args, 'workspacePath');
@@ -424,7 +535,7 @@ export function createMcpServer(deps = {}) {
       const project = store.getProject(workspacePath);
       return {
         ok: true,
-        view: buildOfflineView(project, workspacePath),
+        view: buildOfflineView(project, workspacePath, uiPrefsStore),
         daemonOnline: false,
       };
     }
@@ -434,6 +545,7 @@ export function createMcpServer(deps = {}) {
       const payload = {
         workspacePath,
         ...(args.displayName !== undefined ? { displayName: args.displayName } : {}),
+        ...(args.repos !== undefined ? { repos: args.repos } : {}),
         ...(args.services !== undefined ? { services: args.services } : {}),
         ...(args.deliveries !== undefined ? { deliveries: args.deliveries } : {}),
       };
@@ -453,7 +565,7 @@ export function createMcpServer(deps = {}) {
       return {
         ok: true,
         project,
-        view: buildOfflineView(project, workspacePath),
+        view: buildOfflineView(project, workspacePath, uiPrefsStore),
         daemonOnline: false,
       };
     }
@@ -484,7 +596,7 @@ export function createMcpServer(deps = {}) {
       return {
         ok: true,
         project,
-        view: buildOfflineView(project, workspacePath),
+        view: buildOfflineView(project, workspacePath, uiPrefsStore),
         daemonOnline: false,
       };
     }
@@ -509,7 +621,7 @@ export function createMcpServer(deps = {}) {
       return {
         ok: true,
         project,
-        view: buildOfflineView(project, workspacePath),
+        view: buildOfflineView(project, workspacePath, uiPrefsStore),
         daemonOnline: false,
       };
     }
@@ -541,7 +653,7 @@ export function createMcpServer(deps = {}) {
         };
       }
 
-      const pm = makeProcessManager(store, dataDir);
+      const pm = makeProcessManager(store, dataDir, uiPrefsStore);
       let result;
       let view;
       let note;
@@ -549,6 +661,9 @@ export function createMcpServer(deps = {}) {
         if (action === 'build') {
           result = await pm.runDelivery(workspacePath, itemId);
           view = await pm.getProjectView(workspacePath);
+          if (result && (result.status === 'error' || result.status === 'conflict') && typeof pm.getTailLines === 'function') {
+            result = { ...result, tailOutput: pm.getTailLines(workspacePath, itemId, 30) };
+          }
           await pm.dispose?.();
         } else if (action === 'stop') {
           result = await pm.stopService(workspacePath, itemId);
@@ -566,6 +681,9 @@ export function createMcpServer(deps = {}) {
           result = await pm.startService(workspacePath, itemId);
           view = await pm.getProjectView(workspacePath);
           note = 'Sidecar daemon offline; detached service left running without calling dispose().';
+        }
+        if (action !== 'build' && result && (result.status === 'error' || result.status === 'conflict') && typeof pm.getTailLines === 'function') {
+          result = { ...result, tailOutput: pm.getTailLines(workspacePath, itemId, 30) };
         }
       } catch (err) {
         if (action === 'build' || action === 'stop') {
@@ -600,6 +718,116 @@ export function createMcpServer(deps = {}) {
         running: [],
         daemonOnline: false,
         note: 'Sidecar daemon offline; no managed background services are tracked.',
+      };
+    }
+
+    if (name === 'runner_control_scope') {
+      const workspacePath = requireString(args, 'workspacePath');
+      const action = requireString(args, 'action');
+      if (!VALID_SCOPE_ACTIONS.has(action)) {
+        throw new Error(`Invalid action: ${action}`);
+      }
+      const payload = {
+        workspacePath,
+        action,
+        ...(Array.isArray(args.repoIds) ? { repoIds: args.repoIds } : {}),
+        ...(args.respectAutoStart !== undefined ? { respectAutoStart: Boolean(args.respectAutoStart) } : {}),
+        ...(args.forceReleasePort !== undefined ? { forceReleasePort: Boolean(args.forceReleasePort) } : {}),
+      };
+      const daemonRes = await invokeDaemon('control-scope', payload, 60_000);
+      if (daemonRes.available) {
+        if (daemonRes.data.ok === false) {
+          return {
+            ok: false,
+            error: daemonRes.data.error || 'Daemon error',
+            result: daemonRes.data.result ?? null,
+            view: daemonRes.data.view ?? null,
+            daemonOnline: true,
+          };
+        }
+        return {
+          ok: daemonRes.data.result?.ok !== false,
+          result: daemonRes.data.result,
+          view: daemonRes.data.view,
+          daemonOnline: true,
+        };
+      }
+
+      const pm = makeProcessManager(store, dataDir, uiPrefsStore);
+      const isStopOnly = STOP_ONLY_SCOPE_ACTIONS.has(action);
+      let result;
+      let view;
+      let note;
+      try {
+        result = await pm.controlScope(workspacePath, {
+          action,
+          repoIds: Array.isArray(args.repoIds) ? args.repoIds : [],
+          respectAutoStart: args.respectAutoStart === undefined ? true : Boolean(args.respectAutoStart),
+          forceReleasePort: Boolean(args.forceReleasePort),
+        });
+        view = await pm.getProjectView(workspacePath);
+        if (isStopOnly) {
+          await pm.dispose?.();
+        } else {
+          note = 'Sidecar daemon offline; detached services left running without calling dispose().';
+        }
+      } catch (err) {
+        if (isStopOnly) {
+          await pm.dispose?.().catch(() => {});
+        }
+        throw err;
+      }
+
+      return {
+        ok: result?.ok !== false,
+        result,
+        view,
+        daemonOnline: false,
+        ...(note ? { note } : {}),
+      };
+    }
+
+    if (name === 'runner_set_view') {
+      const workspacePath = requireString(args, 'workspacePath');
+      const patch = {};
+      for (const key of [
+        'onlyRepos',
+        'showRepos',
+        'hideRepos',
+        'collapseRepos',
+        'expandRepos',
+        'setAutoStart',
+        'reset',
+      ]) {
+        if (args[key] !== undefined) {
+          patch[key] = args[key];
+        }
+      }
+      const daemonRes = await invokeDaemon('set-view', { workspacePath, patch }, 4000);
+      if (daemonRes.available) {
+        if (daemonRes.data.ok === false) {
+          return {
+            ok: false,
+            error: daemonRes.data.error || 'Daemon error',
+            uiPrefs: daemonRes.data.uiPrefs ?? null,
+            view: daemonRes.data.view ?? null,
+            daemonOnline: true,
+          };
+        }
+        return {
+          ok: true,
+          uiPrefs: daemonRes.data.uiPrefs ?? null,
+          view: daemonRes.data.view ?? null,
+          daemonOnline: true,
+        };
+      }
+      const project = store.getProject(workspacePath);
+      const uiPrefs = uiPrefsStore.updatePrefs(workspacePath, patch, project);
+      return {
+        ok: true,
+        uiPrefs,
+        view: buildOfflineView(project, workspacePath, uiPrefsStore),
+        daemonOnline: false,
       };
     }
 

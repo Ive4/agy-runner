@@ -18,6 +18,10 @@ export function resolveDaemonInfoPath(dataDir) {
   return path.join(dataDir, 'daemon.json');
 }
 
+export function resolveUiPrefsPath(dataDir, projectId) {
+  return path.join(dataDir, 'ui-prefs', `${projectId}.json`);
+}
+
 export function resolveProjectConfigPath(workspacePath) {
   const normalized = normalizeWorkspacePath(workspacePath);
   if (!normalized) {

@@ -21,6 +21,7 @@ import {
 import { createProcessManager } from '../../src/core/process-manager.mjs';
 import { createRegistryStore } from '../../src/core/registry-store.mjs';
 import { createStaticPreviewManager } from '../../src/core/static-preview.mjs';
+import { createUiPrefsStore, makeItemPrefKey } from '../../src/core/ui-prefs-store.mjs';
 import {
   createDemoController,
   DEFAULT_DEMO_SCENARIO,
@@ -54,9 +55,47 @@ export const PUBLIC_API_ROUTES = Object.freeze([
   '/api/service/action',
   '/api/delivery/action',
   '/api/global/action',
+  '/api/ui-prefs/update',
+  '/api/item/update',
   '/api/ai/handoff',
   '/api/open-external',
   '/api/demo/action',
+]);
+
+const SCOPE_SERVICE_ACTION_MAP = Object.freeze({
+  start_visible: 'start_visible',
+  stop_visible: 'stop_visible',
+  start_repo: 'start_repos',
+  stop_repo: 'stop_repos',
+  stop_hidden: 'stop_hidden',
+});
+
+const VALID_SCOPE_ACTIONS = new Set([
+  'start_visible',
+  'stop_visible',
+  'start_repos',
+  'stop_repos',
+  'restart_repos',
+  'stop_all_global',
+  'stop_hidden',
+]);
+
+const RUNTIME_ONLY_ITEM_FIELDS = Object.freeze([
+  'status',
+  'activePort',
+  'activeUrl',
+  'driftedFromPort',
+  'external',
+  'externalPid',
+  'conflictKind',
+  'conflictOwner',
+  'errorSummary',
+  'durationMs',
+  'durationText',
+  'finishedAt',
+  'artifact',
+  'artifacts',
+  'exitCode',
 ]);
 
 const PUBLIC_API_ROUTE_SET = new Set(PUBLIC_API_ROUTES);
@@ -202,10 +241,47 @@ function buildEmptyProjectView(workspacePath = '') {
     isWorktree: false,
     inheritedFrom: null,
     inheritedName: null,
+    repos: [],
+    uiPrefs: {
+      schemaVersion: 1,
+      updatedAt: null,
+      collapsedRepos: [],
+      hiddenRepos: [],
+      hiddenItems: [],
+      startupExcludedItems: [],
+      ptFilter: null,
+    },
     services: [],
     deliveries: [],
     otherRunning: [],
   };
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function extractUiPrefsPatch(body) {
+  if (isPlainObject(body?.patch)) {
+    return body.patch;
+  }
+  if (!isPlainObject(body)) {
+    return {};
+  }
+  const { workspacePath, demo, scenario, patch, ...rest } = body;
+  return rest;
+}
+
+function extractRepoIds(body) {
+  if (Array.isArray(body?.repoIds)) {
+    return body.repoIds
+      .filter((entry) => typeof entry === 'string' && entry.trim().length > 0)
+      .map((entry) => entry.trim());
+  }
+  if (typeof body?.repoId === 'string' && body.repoId.trim().length > 0) {
+    return [body.repoId.trim()];
+  }
+  return [];
 }
 
 function safeCompareBearer(headerValue, expectedToken) {
@@ -348,10 +424,12 @@ function createRunnerRuntime(options = {}) {
   }
 
   const registryStore = options.registryStore ?? createRegistryStore({ dataDir });
+  const uiPrefsStore = options.uiPrefsStore ?? createUiPrefsStore({ dataDir });
   const staticPreview = options.staticPreview ?? createStaticPreviewManager();
   const processManager = options.processManager ?? createProcessManager({
     dataDir,
     registryStore,
+    uiPrefsStore,
     staticPreview,
     onChange: () => bumpVersion(),
   });
@@ -448,6 +526,7 @@ function createRunnerRuntime(options = {}) {
         const project = registryStore.registerProject({
           workspacePath,
           displayName: body?.displayName,
+          ...(body?.repos !== undefined ? { repos: body.repos } : {}),
           services: body?.services,
           deliveries: body?.deliveries,
         });
@@ -506,9 +585,46 @@ function createRunnerRuntime(options = {}) {
         } else {
           return { statusCode: 400, body: { ok: false, error: `Unsupported action: ${action}` } };
         }
+        if (result && (result.status === 'error' || result.status === 'conflict') && typeof processManager.getTailLines === 'function') {
+          const tailOutput = processManager.getTailLines(workspacePath, itemId, 30);
+          result = { ...result, tailOutput };
+        }
         bumpVersion();
         const view = await processManager.getProjectView(workspacePath);
         return { statusCode: 200, body: { ok: true, result, view } };
+      }
+
+      case '/internal/control-scope': {
+        const workspacePath = resolveWs(body?.workspacePath);
+        const action = body?.action;
+        if (!workspacePath || !action) {
+          return { statusCode: 400, body: { ok: false, error: 'workspacePath and action are required' } };
+        }
+        if (!VALID_SCOPE_ACTIONS.has(action)) {
+          return { statusCode: 400, body: { ok: false, error: `Unsupported action: ${action}` } };
+        }
+        const result = await processManager.controlScope(workspacePath, {
+          action,
+          repoIds: extractRepoIds(body),
+          respectAutoStart: body?.respectAutoStart === undefined ? true : Boolean(body.respectAutoStart),
+          forceReleasePort: Boolean(body?.forceReleasePort),
+        });
+        bumpVersion();
+        const view = await processManager.getProjectView(workspacePath);
+        return { statusCode: 200, body: { ok: true, result, view } };
+      }
+
+      case '/internal/set-view': {
+        const workspacePath = resolveWs(body?.workspacePath);
+        if (!workspacePath) {
+          return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
+        }
+        const patch = extractUiPrefsPatch(body);
+        const project = registryStore.getProject(workspacePath);
+        const uiPrefs = uiPrefsStore.updatePrefs(workspacePath, patch, project);
+        bumpVersion();
+        const view = await processManager.getProjectView(workspacePath);
+        return { statusCode: 200, body: { ok: true, uiPrefs, view } };
       }
 
       case '/internal/list-running': {
@@ -746,16 +862,26 @@ function createRunnerRuntime(options = {}) {
       if (pathname === '/api/service/action') {
         const action = body?.action;
         const itemId = body?.itemId;
+        const mappedScopeAction = Object.prototype.hasOwnProperty.call(SCOPE_SERVICE_ACTION_MAP, action)
+          ? SCOPE_SERVICE_ACTION_MAP[action]
+          : null;
+        const repoIds = extractRepoIds(body);
         if (demo) {
           const result = demoController.performServiceAction({
             itemId,
             action,
+            repoId: typeof body?.repoId === 'string' ? body.repoId.trim() : undefined,
+            repoIds,
             scenarioId: requestedScenario,
           });
           return {
             statusCode: result.ok ? 200 : 400,
             body: {
               ...result,
+              ...(mappedScopeAction ? {
+                skippedCount: result?.skippedCount ?? 0,
+                stoppedCount: result?.stoppedCount ?? 0,
+              } : {}),
               version,
               demo: true,
               activeScenario: demoController.getScenarioId(),
@@ -769,7 +895,14 @@ function createRunnerRuntime(options = {}) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
         }
         let result;
-        if (action === 'start') {
+        if (mappedScopeAction) {
+          result = await processManager.controlScope(workspacePath, {
+            action: mappedScopeAction,
+            repoIds,
+            respectAutoStart: body?.respectAutoStart === undefined ? true : Boolean(body.respectAutoStart),
+            forceReleasePort: Boolean(body?.forceReleasePort),
+          });
+        } else if (action === 'start') {
           result = await processManager.startService(workspacePath, itemId);
         } else if (action === 'release_and_start') {
           result = await processManager.startService(workspacePath, itemId, { forceReleasePort: true });
@@ -788,7 +921,125 @@ function createRunnerRuntime(options = {}) {
         const view = await getProjectViewSafe(workspacePath);
         return {
           statusCode: 200,
-          body: { ok: result?.ok !== false, result, version, demo: false, view },
+          body: {
+            ok: result?.ok !== false,
+            result,
+            ...(mappedScopeAction ? {
+              skippedCount: result?.skippedCount ?? 0,
+              stoppedCount: result?.stoppedCount ?? 0,
+            } : {}),
+            version,
+            demo: false,
+            view,
+          },
+        };
+      }
+
+      if (pathname === '/api/ui-prefs/update') {
+        const patch = extractUiPrefsPatch(body);
+        if (demo) {
+          const view = demoController.updateUiPrefs({
+            patch,
+            scenarioId: requestedScenario,
+          });
+          return {
+            statusCode: 200,
+            body: {
+              ok: true,
+              version,
+              demo: true,
+              activeScenario: demoController.getScenarioId(),
+              scenarios: demoController.listScenarios(),
+              uiPrefs: view?.uiPrefs ?? null,
+              view,
+            },
+          };
+        }
+
+        const workspacePath = resolveWs(body?.workspacePath);
+        if (!workspacePath) {
+          return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
+        }
+        const project = registryStore.getProject(workspacePath);
+        const uiPrefs = uiPrefsStore.updatePrefs(workspacePath, patch, project);
+        bumpVersion();
+        const view = await getProjectViewSafe(workspacePath);
+        return {
+          statusCode: 200,
+          body: { ok: true, version, demo: false, uiPrefs, view },
+        };
+      }
+
+      if (pathname === '/api/item/update') {
+        const kind = body?.kind === 'delivery' ? 'delivery' : (body?.kind === 'service' ? 'service' : '');
+        if (!kind) {
+          return { statusCode: 400, body: { ok: false, error: 'kind must be service or delivery' } };
+        }
+        const rawItem = body?.item;
+        if (!isPlainObject(rawItem)) {
+          return { statusCode: 400, body: { ok: false, error: 'item must be an object' } };
+        }
+        const itemId = typeof rawItem.id === 'string' ? rawItem.id.trim() : '';
+        const itemName = typeof rawItem.name === 'string' ? rawItem.name.trim() : '';
+        const itemCommand = typeof rawItem.command === 'string' ? rawItem.command.trim() : '';
+        if (!itemId || !itemName || !itemCommand) {
+          return { statusCode: 400, body: { ok: false, error: 'item.id, item.name, and item.command must be non-empty strings' } };
+        }
+        const item = { ...rawItem, id: itemId, name: itemName, command: itemCommand };
+        for (const field of RUNTIME_ONLY_ITEM_FIELDS) {
+          delete item[field];
+        }
+        const hasAutoStart = body?.autoStart !== undefined;
+        const shouldRestart = body?.restart === true;
+
+        if (demo) {
+          const updated = demoController.updateItem({
+            kind,
+            item,
+            autoStart: hasAutoStart ? Boolean(body.autoStart) : undefined,
+            restart: shouldRestart,
+            scenarioId: requestedScenario,
+          });
+          const view = updated?.view ?? updated;
+          const ok = updated?.ok !== false;
+          return {
+            statusCode: ok ? 200 : 400,
+            body: {
+              ok,
+              ...(updated?.error ? { error: updated.error } : {}),
+              version,
+              demo: true,
+              activeScenario: demoController.getScenarioId(),
+              scenarios: demoController.listScenarios(),
+              view,
+            },
+          };
+        }
+
+        const workspacePath = resolveWs(body?.workspacePath);
+        if (!workspacePath) {
+          return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
+        }
+        const project = registryStore.upsertItem({ workspacePath, kind, item });
+        if (hasAutoStart) {
+          const prefKey = makeItemPrefKey(item.repo, item.id);
+          uiPrefsStore.updatePrefs(
+            workspacePath,
+            { setAutoStart: { [prefKey]: Boolean(body.autoStart) } },
+            project,
+          );
+        }
+        if (shouldRestart && kind === 'service') {
+          const snap = processManager.getRuntimeSnapshot?.(workspacePath, item.id);
+          if (snap?.status === 'running' || snap?.status === 'starting') {
+            await processManager.restartService(workspacePath, item.id);
+          }
+        }
+        bumpVersion();
+        const view = await getProjectViewSafe(workspacePath);
+        return {
+          statusCode: 200,
+          body: { ok: true, version, demo: false, project, view },
         };
       }
 
@@ -973,6 +1224,7 @@ function createRunnerRuntime(options = {}) {
     dataDir,
     daemonPath,
     registryStore,
+    uiPrefsStore,
     staticPreview,
     processManager,
     demoController,

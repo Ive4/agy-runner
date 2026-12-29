@@ -218,6 +218,8 @@ test('mcp/server.mjs stdio round-trip supports BOTH Content-Length and newline N
       'runner_remove_item',
       'runner_trigger_item',
       'runner_list_running',
+      'runner_control_scope',
+      'runner_set_view',
     ],
   );
 
@@ -274,7 +276,7 @@ test('mcp/server.mjs stdio round-trip supports BOTH Content-Length and newline N
   const listNd = await mcp.nextMessage();
   assert.equal(listNd.framing, 'ndjson');
   assert.equal(listNd.payload.id, 11);
-  assert.equal(listNd.payload.result.tools.length, 6);
+  assert.equal(listNd.payload.result.tools.length, 8);
 
   mcp.send(
     {
@@ -437,7 +439,7 @@ test('MCP bridges live through Sidecar daemon.json loopback endpoint and wakes U
   assert.equal(fs.existsSync(daemonPath), false);
 });
 
-test('Standalone HTTP server enforces Host/Origin security, serves service & delivery APIs, long-polls, and renders all 5 demo scenarios', async (t) => {
+test('Standalone HTTP server enforces Host/Origin security, serves service & delivery APIs, long-polls, and renders all 6 demo scenarios', async (t) => {
   const tmp = makeTempDir('agy-runner-http-');
   const dataDir = path.join(tmp, 'data');
   const workspace = path.join(tmp, 'web-proj');
@@ -610,8 +612,8 @@ test('Standalone HTTP server enforces Host/Origin security, serves service & del
   const servedHtml = await (await fetch(`${previewRes.data.previewUrl}/`)).text();
   assert.ok(servedHtml.includes('STATIC_PREVIEW_OK'));
 
-  // 4) ?demo=1 mode across all 5 scenarios
-  assert.equal(DEMO_SCENARIOS.length, 5);
+  // 4) ?demo=1 mode across all 6 scenarios
+  assert.equal(DEMO_SCENARIOS.length, 6);
   const expectedScenarioChecks = {
     unregistered: (view) => assert.equal(view.registered, false),
     daily: (view) => {
@@ -636,6 +638,17 @@ test('Standalone HTTP server enforces Host/Origin security, serves service & del
       assert.ok(view.inheritedFrom);
       assert.equal(view.otherRunning.length, 2);
     },
+    'multi-repo': (view) => {
+      assert.equal(view.registered, true);
+      assert.equal(view.repos.length, 5);
+      assert.deepEqual(view.uiPrefs.collapsedRepos, ['desktop-app']);
+      assert.deepEqual(view.uiPrefs.hiddenRepos, ['admin-portal', 'docs-site']);
+      assert.deepEqual(view.uiPrefs.startupExcludedItems, ['web-client:storybook']);
+      assert.equal(view.uiPrefs.ptFilter, null);
+      assert.equal(view.services.find((s) => s.id === 'vite-web')?.driftedFromPort, 5173);
+      assert.equal(view.services.find((s) => s.id === 'docs-dev')?.status, 'running');
+      assert.equal(view.otherRunning.length, 2);
+    },
   };
 
   for (const scenario of DEMO_SCENARIOS) {
@@ -643,7 +656,7 @@ test('Standalone HTTP server enforces Host/Origin security, serves service & del
     assert.equal(demoRes.status, 200);
     assert.equal(demoRes.data.demo, true);
     assert.equal(demoRes.data.activeScenario, scenario.id);
-    assert.equal(demoRes.data.scenarios.length, 5);
+    assert.equal(demoRes.data.scenarios.length, 6);
     expectedScenarioChecks[scenario.id](demoRes.data.view);
   }
 });

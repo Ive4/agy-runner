@@ -23,9 +23,70 @@ function isValidPortableConfig(data) {
   }
   return (
     data.schemaVersion !== undefined
+    || Array.isArray(data.repos)
     || Array.isArray(data.services)
     || Array.isArray(data.deliveries)
   );
+}
+
+function normalizeRepos(repos) {
+  if (!Array.isArray(repos)) return [];
+  return repos
+    .filter((r) => r && typeof r === 'object' && typeof r.id === 'string' && r.id.trim())
+    .map((r) => {
+      const id = r.id.trim();
+      const entry = {
+        id,
+        name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : id,
+        path: typeof r.path === 'string' && r.path.trim() ? r.path.trim() : id,
+      };
+      if (r.defaultHidden === true) {
+        entry.defaultHidden = true;
+      } else if (r.defaultHidden === false) {
+        entry.defaultHidden = false;
+      }
+      return entry;
+    });
+}
+
+function enrichRepos(workspacePath, repos) {
+  const normalized = normalizeRepos(repos);
+  if (normalized.length === 0) return [];
+  return normalized.map((repo) => {
+    const repoDir = path.resolve(workspacePath, repo.path || repo.id);
+    const gitInfo = resolveGitInfo(repoDir);
+    return {
+      ...repo,
+      branch: gitInfo.branch,
+      isWorktree: gitInfo.isWorktree,
+    };
+  });
+}
+
+function joinChildCwd(subDir, cwd) {
+  if (typeof cwd === 'string' && path.isAbsolute(cwd)) {
+    return cwd;
+  }
+  return path.posix.join(subDir, cwd || '.');
+}
+
+function stripChildCwdPrefix(subDir, cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return undefined;
+  if (path.isAbsolute(cwd)) return cwd;
+  const normSub = subDir.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^\.\//, '');
+  const normCwd = cwd.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (normCwd === normSub || normCwd === '.') return '.';
+  const prefix = `${normSub}/`;
+  if (normCwd.startsWith(prefix)) {
+    const rest = normCwd.slice(prefix.length);
+    return rest || '.';
+  }
+  return cwd;
+}
+
+function isPathInside(rootDir, targetDir) {
+  const rel = path.relative(rootDir, targetDir);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 function readPortableConfig(workspacePath) {
@@ -41,23 +102,142 @@ function readPortableConfig(workspacePath) {
   } catch {
     mtimeIso = null;
   }
+  const repos = normalizeRepos(data.repos);
   return {
     configPath,
     displayName: typeof data.displayName === 'string' && data.displayName.trim()
       ? data.displayName.trim()
       : path.basename(workspacePath) || workspacePath,
+    ...(repos.length > 0 ? { repos } : {}),
     services: Array.isArray(data.services) ? data.services : [],
     deliveries: Array.isArray(data.deliveries) ? data.deliveries : [],
     updatedAt: mtimeIso || (typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString()),
   };
 }
 
-function buildPortablePayload({ displayName, services, deliveries }) {
+function buildPortablePayload({ displayName, repos, services, deliveries }) {
+  const normalizedRepos = normalizeRepos(repos);
   return {
     schemaVersion: 1,
     displayName,
+    ...(normalizedRepos.length > 0 ? { repos: normalizedRepos } : {}),
     services: Array.isArray(services) ? services : [],
     deliveries: Array.isArray(deliveries) ? deliveries : [],
+  };
+}
+
+function discoverMultiRepoProject(workspacePath, projectId, gitInfo) {
+  let entries;
+  try {
+    entries = fs.readdirSync(workspacePath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const subDirs = entries
+    .filter((entry) => {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) return false;
+      const name = entry.name;
+      if (!name || name.startsWith('.') || name === 'node_modules' || name === '.git') return false;
+      return true;
+    })
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+
+  const children = [];
+  for (const subDir of subDirs) {
+    const childRoot = path.join(workspacePath, subDir);
+    try {
+      if (!fs.statSync(childRoot).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const portable = readPortableConfig(childRoot);
+    if (!portable) continue;
+    const childGit = resolveGitInfo(childRoot);
+    children.push({ subDir, portable, childGit });
+  }
+
+  const hasRootGit = fs.existsSync(path.join(workspacePath, '.git'));
+  const qualifies = children.length >= 2 || (!hasRootGit && children.length >= 1);
+  if (!qualifies) return null;
+
+  const idCounts = new Map();
+  for (const { portable } of children) {
+    for (const item of [...portable.services, ...portable.deliveries]) {
+      if (!item || typeof item.id !== 'string' || !item.id) continue;
+      idCounts.set(item.id, (idCounts.get(item.id) || 0) + 1);
+    }
+  }
+
+  const repos = [];
+  const services = [];
+  const deliveries = [];
+  let latestUpdatedAt = '';
+
+  for (const { subDir, portable, childGit } of children) {
+    if (portable.updatedAt && String(portable.updatedAt) > latestUpdatedAt) {
+      latestUpdatedAt = String(portable.updatedAt);
+    }
+    repos.push({
+      id: subDir,
+      name: portable.displayName || subDir,
+      path: subDir,
+      branch: childGit.branch,
+      isWorktree: childGit.isWorktree,
+    });
+
+    const childServiceIdMap = new Map();
+    for (const svc of portable.services) {
+      if (!svc || typeof svc !== 'object') continue;
+      const resolvedId = idCounts.get(svc.id) > 1 ? `${subDir}:${svc.id}` : svc.id;
+      if (typeof svc.id === 'string' && svc.id) {
+        childServiceIdMap.set(svc.id, resolvedId);
+      }
+    }
+
+    for (const svc of portable.services) {
+      if (!svc || typeof svc !== 'object') continue;
+      const resolvedId = idCounts.get(svc.id) > 1 ? `${subDir}:${svc.id}` : svc.id;
+      const nextSvc = {
+        ...svc,
+        id: resolvedId,
+        repo: subDir,
+        cwd: joinChildCwd(subDir, svc.cwd),
+      };
+      if (Array.isArray(svc.dependsOn)) {
+        nextSvc.dependsOn = svc.dependsOn.map((depId) => childServiceIdMap.get(depId) || depId);
+      }
+      services.push(nextSvc);
+    }
+
+    for (const del of portable.deliveries) {
+      if (!del || typeof del !== 'object') continue;
+      const resolvedId = idCounts.get(del.id) > 1 ? `${subDir}:${del.id}` : del.id;
+      deliveries.push({
+        ...del,
+        id: resolvedId,
+        repo: subDir,
+        cwd: joinChildCwd(subDir, del.cwd),
+      });
+    }
+  }
+
+  return {
+    projectId,
+    workspacePath,
+    gitCommonDir: gitInfo.gitCommonDir || null,
+    displayName: path.basename(workspacePath) || workspacePath,
+    updatedAt: latestUpdatedAt || new Date().toISOString(),
+    repos,
+    services,
+    deliveries,
+    gitBranch: gitInfo.branch,
+    isWorktree: gitInfo.isWorktree,
+    inheritedFrom: null,
+    inheritedName: null,
+    configPath: null,
+    configSource: 'multi-repo-discovered',
   };
 }
 
@@ -97,12 +277,14 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
     // 1. Highest priority: portable workspace config (.agents/agy-runner.json)
     const portable = readPortableConfig(normalized);
     if (portable) {
+      const enrichedRepos = portable.repos ? enrichRepos(normalized, portable.repos) : [];
       return {
         projectId,
         workspacePath: normalized,
         gitCommonDir: gitInfo.gitCommonDir || null,
         displayName: portable.displayName,
         updatedAt: portable.updatedAt,
+        ...(enrichedRepos.length > 0 ? { repos: enrichedRepos } : {}),
         services: portable.services,
         deliveries: portable.deliveries,
         gitBranch: gitInfo.branch,
@@ -118,11 +300,15 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
     const cachePath = projectFilePath(projectId);
     const exact = readJsonFile(cachePath, null);
     if (exact) {
+      const exactRepos = Array.isArray(exact.repos) && exact.repos.length > 0
+        ? enrichRepos(normalized, exact.repos)
+        : [];
       return {
         ...exact,
         projectId,
         workspacePath: normalized,
         gitCommonDir: gitInfo.gitCommonDir || exact.gitCommonDir || null,
+        ...(exactRepos.length > 0 ? { repos: exactRepos } : {}),
         gitBranch: gitInfo.branch,
         isWorktree: gitInfo.isWorktree,
         inheritedFrom: null,
@@ -132,20 +318,31 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
       };
     }
 
-    // 3. Third priority: Git Worktree auto-inheritance
+    // 3. Auto-discover multi-repo workspaces when root has no .git (never shadows worktree inheritance)
+    const hasRootGit = fs.existsSync(path.join(normalized, '.git'));
+    if (!hasRootGit) {
+      const discovered = discoverMultiRepoProject(normalized, projectId, gitInfo);
+      if (discovered) {
+        return discovered;
+      }
+    }
+
+    // 4. Git Worktree auto-inheritance
     if (gitInfo.gitCommonDir) {
-      // 3a. Direct check on main repo root .agents/agy-runner.json (works even with empty plugin_data)
+      // 4a. Direct check on main repo root .agents/agy-runner.json (works even with empty plugin_data)
       if (path.basename(gitInfo.gitCommonDir) === '.git') {
         const mainRepoRoot = normalizeWorkspacePath(path.dirname(gitInfo.gitCommonDir));
         if (mainRepoRoot && mainRepoRoot !== normalized) {
           const mainPortable = readPortableConfig(mainRepoRoot);
           if (mainPortable) {
+            const enrichedRepos = mainPortable.repos ? enrichRepos(normalized, mainPortable.repos) : [];
             return {
               projectId,
               workspacePath: normalized,
               gitCommonDir: gitInfo.gitCommonDir,
               displayName: mainPortable.displayName,
               updatedAt: mainPortable.updatedAt,
+              ...(enrichedRepos.length > 0 ? { repos: enrichedRepos } : {}),
               services: mainPortable.services,
               deliveries: mainPortable.deliveries,
               gitBranch: gitInfo.branch,
@@ -159,7 +356,7 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
         }
       }
 
-      // 3b. Fallback to registered projects sharing the same gitCommonDir
+      // 4b. Fallback to registered projects sharing the same gitCommonDir
       const candidates = listProjects();
       const source = candidates.find((proj) => {
         if (proj.gitCommonDir && proj.gitCommonDir === gitInfo.gitCommonDir) {
@@ -172,6 +369,8 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
       if (source) {
         const sourcePortable = readPortableConfig(source.workspacePath);
         const displayName = sourcePortable?.displayName ?? source.displayName;
+        const sourceRepos = sourcePortable?.repos ?? (Array.isArray(source.repos) ? source.repos : []);
+        const enrichedRepos = sourceRepos.length > 0 ? enrichRepos(normalized, sourceRepos) : [];
         const services = sourcePortable?.services ?? (Array.isArray(source.services) ? source.services : []);
         const deliveries = sourcePortable?.deliveries ?? (Array.isArray(source.deliveries) ? source.deliveries : []);
         const updatedAt = sourcePortable?.updatedAt ?? source.updatedAt;
@@ -184,6 +383,7 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
           gitCommonDir: gitInfo.gitCommonDir,
           displayName,
           updatedAt,
+          ...(enrichedRepos.length > 0 ? { repos: enrichedRepos } : {}),
           services,
           deliveries,
           gitBranch: gitInfo.branch,
@@ -196,12 +396,20 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
       }
     }
 
+    // 5. Multi-repo discovery inside a non-inheriting Git root (>= 2 child configs)
+    if (hasRootGit) {
+      const discovered = discoverMultiRepoProject(normalized, projectId, gitInfo);
+      if (discovered) {
+        return discovered;
+      }
+    }
+
     return null;
   }
 
-  function persistWorkspaceAndCache({ normalized, projectId, gitInfo, displayName, services, deliveries }) {
+  function persistWorkspaceAndCache({ normalized, projectId, gitInfo, displayName, repos, services, deliveries }) {
     const configPath = resolveProjectConfigPath(normalized);
-    const portablePayload = buildPortablePayload({ displayName, services, deliveries });
+    const portablePayload = buildPortablePayload({ displayName, repos, services, deliveries });
     writeJsonAtomic(configPath, portablePayload);
 
     const record = {
@@ -210,13 +418,16 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
       ...(gitInfo.gitCommonDir ? { gitCommonDir: gitInfo.gitCommonDir } : {}),
       displayName: portablePayload.displayName,
       updatedAt: new Date().toISOString(),
+      ...(portablePayload.repos ? { repos: portablePayload.repos } : {}),
       services: portablePayload.services,
       deliveries: portablePayload.deliveries,
     };
     writeJsonAtomic(projectFilePath(projectId), record);
 
+    const enrichedRepos = portablePayload.repos ? enrichRepos(normalized, portablePayload.repos) : [];
     return {
       ...record,
+      ...(enrichedRepos.length > 0 ? { repos: enrichedRepos } : {}),
       gitCommonDir: gitInfo.gitCommonDir || null,
       gitBranch: gitInfo.branch,
       isWorktree: gitInfo.isWorktree,
@@ -227,7 +438,7 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
     };
   }
 
-  function registerProject({ workspacePath, displayName, services = [], deliveries = [] }) {
+  function registerProject({ workspacePath, displayName, repos, services = [], deliveries = [] }) {
     const normalized = normalizeWorkspacePath(workspacePath);
     if (!normalized) {
       throw new Error('workspacePath is required');
@@ -240,6 +451,7 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
       projectId,
       gitInfo,
       displayName: displayName || path.basename(normalized) || normalized,
+      repos,
       services,
       deliveries,
     });
@@ -261,7 +473,63 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
     const existingExact = existingPortable || readJsonFile(projectFilePath(projectId), null);
     const fallbackView = existingExact || getProject(normalized);
 
+    if (!existingPortable && fallbackView?.configSource === 'multi-repo-discovered') {
+      const currentList = normalizedKind === 'service' ? fallbackView.services : fallbackView.deliveries;
+      const existingDiscovered = (Array.isArray(currentList) ? currentList : []).find((entry) => entry.id === item.id);
+      const targetRepo = (typeof item.repo === 'string' && item.repo.trim())
+        ? item.repo.trim()
+        : (typeof existingDiscovered?.repo === 'string' && existingDiscovered.repo.trim()
+          ? existingDiscovered.repo.trim()
+          : null);
+
+      if (targetRepo) {
+        const childRoot = path.resolve(normalized, targetRepo);
+        if (isPathInside(normalized, childRoot) && childRoot !== normalized) {
+          const childPortable = readPortableConfig(childRoot);
+          if (childPortable) {
+            const childServices = [...childPortable.services];
+            const childDeliveries = [...childPortable.deliveries];
+            const childList = normalizedKind === 'service' ? childServices : childDeliveries;
+
+            const repoPrefix = `${targetRepo}:`;
+            const rawId = item.id.startsWith(repoPrefix) ? item.id.slice(repoPrefix.length) : item.id;
+            const cleanedItem = { ...item, id: rawId };
+            if (cleanedItem.repo === targetRepo) {
+              delete cleanedItem.repo;
+            }
+            const idx = childList.findIndex((entry) => entry.id === rawId);
+            if ('cwd' in item && item.cwd !== undefined) {
+              const strippedCwd = stripChildCwdPrefix(targetRepo, item.cwd);
+              if (strippedCwd === '.' && idx >= 0 && childList[idx].cwd === undefined) {
+                delete cleanedItem.cwd;
+              } else if (strippedCwd !== undefined) {
+                cleanedItem.cwd = strippedCwd;
+              }
+            }
+
+            if (idx >= 0) {
+              childList[idx] = { ...childList[idx], ...cleanedItem };
+            } else {
+              childList.push(cleanedItem);
+            }
+
+            writeJsonAtomic(
+              childPortable.configPath,
+              buildPortablePayload({
+                displayName: childPortable.displayName,
+                repos: childPortable.repos,
+                services: childServices,
+                deliveries: childDeliveries,
+              }),
+            );
+            return getProject(normalized);
+          }
+        }
+      }
+    }
+
     const displayName = fallbackView?.displayName || path.basename(normalized) || normalized;
+    const repos = normalizeRepos(fallbackView?.repos);
     const services = Array.isArray(fallbackView?.services) ? [...fallbackView.services] : [];
     const deliveries = Array.isArray(fallbackView?.deliveries) ? [...fallbackView.deliveries] : [];
 
@@ -278,6 +546,7 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
       projectId,
       gitInfo,
       displayName,
+      repos,
       services,
       deliveries,
     });
@@ -295,6 +564,7 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
     }
 
     const gitInfo = resolveGitInfo(normalized);
+    const repos = normalizeRepos(existing.repos);
     const services = (Array.isArray(existing.services) ? existing.services : []).filter(
       (entry) => entry.id !== itemId,
     );
@@ -307,6 +577,7 @@ export function createRegistryStore({ dataDir = resolveDataDir() } = {}) {
       projectId,
       gitInfo,
       displayName: existing.displayName || path.basename(normalized) || normalized,
+      repos,
       services,
       deliveries,
     });
