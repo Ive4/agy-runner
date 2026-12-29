@@ -1,6 +1,6 @@
 {
   "command": "node",
-  "args": ["--max-old-space-size=192", "main.mjs"],
+  "args": ["../../bin/launch.mjs", "sidecar"],
   "restart_policy": "always",
   "display_name": "AGY Runner",
   "description": "Project service runner and verified delivery console.",

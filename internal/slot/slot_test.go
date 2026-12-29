@@ -1,0 +1,249 @@
+package slot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"agy-runner/internal/model"
+)
+
+func strP(s string) *string { return &s }
+func intP(i int) *int       { return &i }
+
+type mockPrefs struct {
+	dir   string
+	prefs model.UiPrefs
+}
+
+func (m *mockPrefs) DataDir() string                               { return m.dir }
+func (m *mockPrefs) GetPrefs(string, *model.Project) model.UiPrefs { return m.prefs }
+func (m *mockPrefs) GetPrefsByProjectID(string, *model.Project) model.UiPrefs {
+	return m.prefs
+}
+func (m *mockPrefs) UpdatePrefs(_ string, patch model.UiPrefsPatch, _ *model.Project) (model.UiPrefs, error) {
+	if patch.HasPtFilter {
+		m.prefs.PtFilter = patch.PtFilter
+	}
+	return m.prefs, nil
+}
+func (m *mockPrefs) UpdatePrefsByProjectID(id string, patch model.UiPrefsPatch, p *model.Project) (model.UiPrefs, error) {
+	return m.UpdatePrefs(id, patch, p)
+}
+
+func TestSlotRenderStatesAndLanguages(t *testing.T) {
+	var currentView model.ProjectView
+	h := NewHandler(Config{
+		GetProjectViewFn: func(context.Context, []string, string) (model.ProjectView, error) {
+			return currentView, nil
+		},
+	})
+	ctx := context.Background()
+
+	// Non-overview hidden
+	resp := h.Handle(ctx, model.SlotRequest{ID: 1, Op: "render", Slot: "other", WorkspacePath: "/ws"})
+	if !resp.OK || resp.Hidden == nil || !*resp.Hidden {
+		t.Fatalf("expected non-overview hidden, got %+v", resp)
+	}
+
+	// Empty workspace hidden
+	resp = h.Handle(ctx, model.SlotRequest{ID: 2, Op: "render", Slot: "overview"})
+	if !resp.OK || resp.Hidden == nil || !*resp.Hidden {
+		t.Fatalf("expected empty workspace hidden, got %+v", resp)
+	}
+
+	// Unregistered (zh & en)
+	currentView = model.NewEmptyProjectView("/ws", "WS")
+	respZh := h.Handle(ctx, model.SlotRequest{ID: 3, Op: "render", Slot: "overview", Language: "zh-CN", WorkspacePath: "/ws"})
+	if respZh.Badge != "未注册" || len(respZh.Rows) != 1 || respZh.Rows[0].ID != "ai-register" {
+		t.Fatalf("unexpected unregistered zh: %+v", respZh)
+	}
+	respEn := h.Handle(ctx, model.SlotRequest{ID: 4, Op: "render", Slot: "overview", Language: "en-US", WorkspacePath: "/ws"})
+	if respEn.Badge != "Setup" || respEn.Title != "Runner" {
+		t.Fatalf("unexpected unregistered en: %+v", respEn)
+	}
+
+	// Multi-repo with hidden, unregistered, running service, delivered artifact
+	currentView = model.ProjectView{
+		Registered:    true,
+		WorkspacePath: "/ws",
+		DisplayName:   "Multi",
+		Repos: []model.RepoSpec{
+			{ID: "web", Name: "Web"},
+			{ID: "api", Name: "API", Unregistered: true},
+			{ID: "hidden-repo", Name: "Hidden"},
+		},
+		UiPrefs: model.UiPrefs{
+			SchemaVersion:        1,
+			CollapsedRepos:       []string{},
+			HiddenRepos:          []string{"hidden-repo"},
+			HiddenItems:          []string{},
+			StartupExcludedItems: []string{},
+		},
+		Services: []model.ServiceView{
+			{ID: "dev", Name: "Dev", Repo: strP("web"), Status: "running", ActivePort: intP(5173), ActiveURL: strP("http://127.0.0.1:5173")},
+			{ID: "skip", Name: "Skip", Repo: strP("hidden-repo"), Status: "stopped"},
+		},
+		Deliveries: []model.DeliveryView{
+			{ID: "dist", Name: "Dist", Repo: strP("web"), Status: "delivered", Artifact: &model.ArtifactInfo{Name: "app.zip", Path: "/ws/app.zip", SizeFormatted: "2MB"}, ArtifactPatterns: []string{}, PostActions: []model.PostActionSpec{}},
+		},
+		OtherRunning: []model.RunningService{},
+	}
+
+	resp = h.Handle(ctx, model.SlotRequest{ID: 5, Op: "render", Slot: "overview", Language: "zh-CN", WorkspacePath: "/ws"})
+	if resp.Badge != "1/2" || resp.BadgeTone != "ok" {
+		t.Fatalf("unexpected badge: %s %s", resp.Badge, resp.BadgeTone)
+	}
+	// Rows: [Web] Dev, [Web] Dist, +1 hidden, +1 unregistered
+	if len(resp.Rows) != 4 {
+		t.Fatalf("expected 4 rows, got %d: %+v", len(resp.Rows), resp.Rows)
+	}
+	if !strings.HasPrefix(resp.Rows[0].Title, "[Web] Dev :5173") {
+		t.Fatalf("expected repo prefix on service row, got %q", resp.Rows[0].Title)
+	}
+	if !strings.HasPrefix(resp.Rows[1].Title, "[Web] Dist 2MB") {
+		t.Fatalf("expected repo prefix on delivery row, got %q", resp.Rows[1].Title)
+	}
+	if resp.Rows[2].ID != "hidden-repos" || resp.Rows[2].Title != "+1 仓已隐藏" {
+		t.Fatalf("unexpected hidden row: %+v", resp.Rows[2])
+	}
+	if resp.Rows[3].ID != "unregistered-repos" || resp.Rows[3].Title != "+1 仓未注册" {
+		t.Fatalf("unexpected unregistered row: %+v", resp.Rows[3])
+	}
+
+	// Filter delivery only in English
+	f := "delivery"
+	currentView.UiPrefs.PtFilter = &f
+	resp = h.Handle(ctx, model.SlotRequest{ID: 6, Op: "render", Slot: "overview", Language: "en-US", WorkspacePath: "/ws"})
+	if len(resp.Rows) != 3 { // Dist + hidden + unreg
+		t.Fatalf("expected 3 rows under delivery filter, got %d: %+v", len(resp.Rows), resp.Rows)
+	}
+	if resp.HeaderActions[1].Tone != "active" {
+		t.Fatalf("expected filter:delivery active tone, got %+v", resp.HeaderActions)
+	}
+	if resp.Rows[1].Title != "+1 hidden" || resp.Rows[2].Title != "+1 unregistered" {
+		t.Fatalf("unexpected en summary rows: %+v %+v", resp.Rows[1], resp.Rows[2])
+	}
+}
+
+func TestSlotActionsAndDaemonBridge(t *testing.T) {
+	dir := t.TempDir()
+	called := make(map[string]int)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		op := strings.TrimPrefix(r.URL.Path, "/internal/")
+		called[op]++
+		w.Header().Set("Content-Type", "application/json")
+		switch op {
+		case "get-project":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"view": map[string]any{
+					"registered":    true,
+					"workspacePath": "/ws",
+					"displayName":   "WS",
+					"uiPrefs":       map[string]any{"schemaVersion": 1, "collapsedRepos": []string{}, "hiddenRepos": []string{}, "hiddenItems": []string{}, "startupExcludedItems": []string{}, "ptFilter": "service"},
+					"services":      []any{map[string]any{"id": "web", "name": "Web", "status": "running", "activeUrl": "http://127.0.0.1:3000"}},
+					"deliveries":    []any{map[string]any{"id": "dist", "name": "Dist", "status": "delivered", "artifact": map[string]any{"path": "/ws/dist/app.zip"}}},
+				},
+			})
+		case "ai-handoff":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "dispatched": true, "mode": "current_conversation"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer ts.Close()
+	u, _ := url.Parse(ts.URL)
+	port, _ := strconv.Atoi(u.Port())
+	daemonBytes, _ := json.Marshal(model.DaemonInfo{Port: port, Token: "tok", PID: 1})
+	_ = os.WriteFile(filepath.Join(dir, "daemon.json"), daemonBytes, 0o600)
+
+	var openedURL, revealedPath string
+	h := NewHandler(Config{
+		DataDir:      dir,
+		HTTPClient:   ts.Client(),
+		OpenURLFn:    func(s string) error { openedURL = s; return nil },
+		RevealPathFn: func(s string) error { revealedPath = s; return nil },
+	})
+	ctx := context.Background()
+
+	// open-panel & refresh
+	r := h.Handle(ctx, model.SlotRequest{ID: 1, Op: "action", ActionID: "open-panel"})
+	if !r.OK || r.OpenSidecar == nil || r.OpenSidecar.SidecarID != "runner" {
+		t.Fatalf("open-panel failed: %+v", r)
+	}
+	r = h.Handle(ctx, model.SlotRequest{ID: 2, Op: "action", ActionID: "refresh"})
+	if !r.OK || r.Refresh == nil || !*r.Refresh {
+		t.Fatalf("refresh failed: %+v", r)
+	}
+
+	// filter toggle calls set-view
+	r = h.Handle(ctx, model.SlotRequest{ID: 3, Op: "action", ActionID: "filter:service", WorkspacePath: "/ws"})
+	if !r.OK || called["set-view"] != 1 {
+		t.Fatalf("filter toggle failed: %+v called=%+v", r, called)
+	}
+
+	// start, stop, takeover, build call trigger-item
+	for _, act := range []string{"start:web", "stop:web", "takeover:web", "build:dist"} {
+		r = h.Handle(ctx, model.SlotRequest{ID: 4, Op: "action", ActionID: act, WorkspacePath: "/ws"})
+		if !r.OK {
+			t.Fatalf("action %s failed: %+v", act, r)
+		}
+	}
+	if called["trigger-item"] != 4 {
+		t.Fatalf("expected 4 trigger-item calls, got %d", called["trigger-item"])
+	}
+
+	// open-url & reveal
+	r = h.Handle(ctx, model.SlotRequest{ID: 5, Op: "action", ActionID: "open-url:web", WorkspacePath: "/ws"})
+	if !r.OK || openedURL != "http://127.0.0.1:3000" {
+		t.Fatalf("open-url failed: %+v url=%q", r, openedURL)
+	}
+	r = h.Handle(ctx, model.SlotRequest{ID: 6, Op: "action", ActionID: "reveal:dist", WorkspacePath: "/ws"})
+	if !r.OK || revealedPath != "/ws/dist/app.zip" {
+		t.Fatalf("reveal failed: %+v path=%q", r, revealedPath)
+	}
+
+	// ai-register & ai-fix hit daemon ai-handoff
+	r = h.Handle(ctx, model.SlotRequest{ID: 7, Op: "action", ActionID: "ai-register", WorkspacePath: "/ws"})
+	if !r.OK || r.Message != "已发给当前对话" {
+		t.Fatalf("ai-register failed: %+v", r)
+	}
+	r = h.Handle(ctx, model.SlotRequest{ID: 8, Op: "action", ActionID: "ai-fix:web", WorkspacePath: "/ws"})
+	if !r.OK || called["ai-handoff"] != 2 {
+		t.Fatalf("ai-fix failed: %+v called=%+v", r, called)
+	}
+}
+
+func TestSlotOfflineFilterToggleAndStdioLoop(t *testing.T) {
+	dir := t.TempDir()
+	prefs := &mockPrefs{dir: dir, prefs: model.NewEmptyUiPrefs()}
+	h := NewHandler(Config{DataDir: dir, UiPrefsStore: prefs})
+
+	input := strings.Join([]string{
+		"",
+		"not json",
+		`{"id":1,"op":"action","actionId":"filter:delivery","workspacePath":"/ws"}`,
+		`{"id":2,"op":"action","actionId":"refresh"}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	if err := h.RunStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("RunStdio: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 NDJSON responses, got %d: %q", len(lines), out.String())
+	}
+	if prefs.prefs.PtFilter == nil || *prefs.prefs.PtFilter != "delivery" {
+		t.Fatalf("expected offline ptFilter updated to delivery, got %+v", prefs.prefs.PtFilter)
+	}
+}

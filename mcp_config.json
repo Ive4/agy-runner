@@ -3,7 +3,8 @@
     "runner": {
       "command": "node",
       "args": [
-        "${PLUGIN_ROOT}/mcp/server.mjs"
+        "${PLUGIN_ROOT}/bin/launch.mjs",
+        "mcp"
       ],
       "tools": {
         "runner_get_project": {
