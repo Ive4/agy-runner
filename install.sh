@@ -34,8 +34,6 @@ rsync -a --delete \
   --exclude '.worktrees' \
   --exclude 'cmd' \
   --exclude 'internal' \
-  --exclude 'src' \
-  --exclude 'mcp' \
   --exclude 'go.mod' \
   --exclude 'go.sum' \
   --exclude '*.go' \
@@ -45,5 +43,13 @@ rsync -a --delete \
 
 chmod +x "${TARGET_DIR}/install.sh" "${TARGET_DIR}/uninstall.sh" "${TARGET_DIR}/bin/agy-runner" 2>/dev/null || true
 
+# Recycle stale Powertools slot worker processes so Overview immediately picks up the
+# updated worker on next refresh without touching running sidecar/mcp processes.
+if command -v pkill >/dev/null 2>&1; then
+  pkill -f 'agy-runner/sidecars/runner/powertools-slot-provider\.mjs' 2>/dev/null || true
+  pkill -f 'agy-runner/bin/agy-runner slot([[:space:]]|$)' 2>/dev/null || true
+fi
+
 echo "Installed agy-runner successfully."
+echo "Any running Powertools slot worker was recycled so Overview picks up the update on next refresh."
 echo "Open Antigravity Customizations to verify 'AGY Runner' is enabled, then open 'AGY Runner' from the side pane '+' menu."
