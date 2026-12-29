@@ -310,3 +310,101 @@ func TestSlotEmptyRenderEmitsEmptyRowsArray(t *testing.T) {
 		t.Fatalf("expected headerActions omitted on hidden response, got %s", string(rawHidden))
 	}
 }
+
+func TestSlotRowsAreSingleLineCompactWithAllowedIcons(t *testing.T) {
+	allowedIcons := map[string]bool{
+		"folder":   true,
+		"worktree": true,
+		"branch":   true,
+		"git":      true,
+		"refresh":  true,
+		"pull":     true,
+		"push":     true,
+		"commit":   true,
+		"check":    true,
+		"alert":    true,
+		"sparkles": true,
+		"panel":    true,
+	}
+
+	assertCompactRows := func(label string, rows []model.SlotRow) {
+		t.Helper()
+		for _, row := range rows {
+			if len(row.Badges) != 0 {
+				t.Errorf("%s row %q: expected 0 badges for single-line compact mode, got %+v", label, row.ID, row.Badges)
+			}
+			for _, act := range row.Actions {
+				if act.Label != "" {
+					t.Errorf("%s row %q action %q: expected empty Label for single-line compact mode, got %q", label, row.ID, act.ID, act.Label)
+				}
+				if !allowedIcons[act.Icon] {
+					t.Errorf("%s row %q action %q: icon %q is not in SLOT_ALLOWED_ICONS", label, row.ID, act.ID, act.Icon)
+				}
+				if strings.TrimSpace(act.Tooltip) == "" {
+					t.Errorf("%s row %q action %q: expected non-empty Tooltip", label, row.ID, act.ID)
+				}
+			}
+		}
+	}
+
+	var currentView model.ProjectView
+	h := NewHandler(Config{
+		GetProjectViewFn: func(context.Context, []string, string) (model.ProjectView, error) {
+			return currentView, nil
+		},
+	})
+	ctx := context.Background()
+
+	// 1. Unregistered state
+	currentView = model.NewEmptyProjectView("/ws", "WS")
+	unregResp := h.Handle(ctx, model.SlotRequest{ID: 1, Op: "render", Slot: "overview", Language: "zh-CN", WorkspacePath: "/ws"})
+	if !unregResp.OK || len(unregResp.Rows) != 1 {
+		t.Fatalf("unexpected unregistered response: %+v", unregResp)
+	}
+	assertCompactRows("unregistered", unregResp.Rows)
+
+	// 2. Registered multi-root covering all service states, delivery states, and summary rows
+	currentView = model.ProjectView{
+		Registered:    true,
+		WorkspacePath: "/ws",
+		DisplayName:   "Multi",
+		Repos: []model.RepoSpec{
+			{ID: "web", Name: "Web"},
+			{ID: "api", Name: "API", Unregistered: true},
+			{ID: "hidden-repo", Name: "Hidden"},
+		},
+		UiPrefs: model.UiPrefs{
+			SchemaVersion:        1,
+			CollapsedRepos:       []string{},
+			HiddenRepos:          []string{"hidden-repo"},
+			HiddenItems:          []string{},
+			StartupExcludedItems: []string{},
+		},
+		Services: []model.ServiceView{
+			{ID: "svc-running", Name: "Running", Repo: strP("web"), Status: "running", ActivePort: intP(3000), ActiveURL: strP("http://127.0.0.1:3000")},
+			{ID: "svc-starting", Name: "Starting", Repo: strP("web"), Status: "starting", ExpectedPort: intP(3001)},
+			{ID: "svc-conflict", Name: "Conflict", Repo: strP("web"), Status: "conflict", ExpectedPort: intP(3002), ConflictOwner: strP("node")},
+			{ID: "svc-error", Name: "Error", Repo: strP("web"), Status: "error", ErrorSummary: strP("boom")},
+			{ID: "svc-stopped", Name: "Stopped", Repo: strP("web"), Status: "stopped", ExpectedPort: intP(3004)},
+		},
+		Deliveries: []model.DeliveryView{
+			{ID: "del-building", Name: "Building", Repo: strP("web"), Status: "building", ArtifactPatterns: []string{}, PostActions: []model.PostActionSpec{}},
+			{ID: "del-delivered", Name: "Delivered", Repo: strP("web"), Status: "delivered", Artifact: &model.ArtifactInfo{Name: "app.zip", Path: "/ws/app.zip", SizeFormatted: "2MB"}, ArtifactPatterns: []string{}, PostActions: []model.PostActionSpec{}},
+			{ID: "del-error", Name: "Error", Repo: strP("web"), Status: "error", ErrorSummary: strP("failed"), ArtifactPatterns: []string{}, PostActions: []model.PostActionSpec{}},
+			{ID: "del-idle", Name: "Idle", Repo: strP("web"), Status: "idle", ArtifactPatterns: []string{}, PostActions: []model.PostActionSpec{}},
+		},
+		OtherRunning: []model.RunningService{},
+	}
+
+	regResp := h.Handle(ctx, model.SlotRequest{ID: 2, Op: "render", Slot: "overview", Language: "zh-CN", WorkspacePath: "/ws"})
+	if !regResp.OK || len(regResp.Rows) != 11 { // 5 services + 4 deliveries + hidden + unregistered
+		t.Fatalf("expected 11 rows, got %d: %+v", len(regResp.Rows), regResp.Rows)
+	}
+	assertCompactRows("registered-zh", regResp.Rows)
+
+	regRespEn := h.Handle(ctx, model.SlotRequest{ID: 3, Op: "render", Slot: "overview", Language: "en-US", WorkspacePath: "/ws"})
+	if !regRespEn.OK || len(regRespEn.Rows) != 11 {
+		t.Fatalf("expected 11 en rows, got %d: %+v", len(regRespEn.Rows), regRespEn.Rows)
+	}
+	assertCompactRows("registered-en", regRespEn.Rows)
+}

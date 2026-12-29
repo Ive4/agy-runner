@@ -271,7 +271,7 @@ button:focus-visible {
 
 .visibility-popover {
   width: 100%;
-  max-height: 280px;
+  max-height: min(380px, calc(100% - 12px));
   display: flex;
   flex-direction: column;
   border-radius: 9px;
@@ -298,6 +298,9 @@ button:focus-visible {
   font-weight: 600;
   color: var(--foreground, #f1f3f5);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .popover-quick {
@@ -391,6 +394,37 @@ button:focus-visible {
   gap: 6px;
   padding: 0 8px 0 26px;
   min-width: 0;
+}
+
+.pop-sub-row.is-repo-scoped {
+  height: 26px;
+  padding: 0 8px 0 10px;
+}
+
+.pop-sub-row.is-repo-scoped:hover {
+  background: var(--secondary, rgba(255, 255, 255, 0.05));
+}
+
+.pop-section-head {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px 0 10px;
+  background: color-mix(in srgb, var(--sidebar, #14171c) 70%, transparent);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.06));
+}
+
+.pop-section-head:not(:first-child) {
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.pop-section-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted-foreground, #949ba6);
+  font-variant-numeric: tabular-nums;
 }
 
 .pop-sub-main {
@@ -589,6 +623,22 @@ button:focus-visible {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+}
+
+.repo-vis-btn {
+  opacity: 0.42;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+
+.repo-header:hover .repo-vis-btn,
+.repo-vis-btn:focus-visible {
+  opacity: 1;
+}
+
+.repo-vis-btn.is-filtered,
+.repo-vis-btn.is-active {
+  opacity: 1;
+  color: var(--primary, #3b82f6);
 }
 
 .repo-hide-btn {

@@ -273,7 +273,7 @@ func (h *Handler) handleRender(ctx context.Context, req model.SlotRequest, slotN
 					Actions: []model.SlotAction{
 						{
 							ID:      "ai-register",
-							Label:   aiLabel,
+							Label:   "",
 							Icon:    "sparkles",
 							Tone:    "active",
 							Tooltip: aiLabel,
@@ -371,11 +371,9 @@ func (h *Handler) handleRender(ctx context.Context, req model.SlotRequest, slotN
 		}
 		if len(unregNames) > 0 {
 			rowTitle := fmt.Sprintf("+%d unregistered", len(unregNames))
-			aiLabel := "AI Register"
 			aiTip := "AI Register all repos"
 			if isZh {
 				rowTitle = fmt.Sprintf("+%d 仓未注册", len(unregNames))
-				aiLabel = "AI 注册"
 				aiTip = "AI 注册全部仓库"
 			}
 			rows = append(rows, model.SlotRow{
@@ -389,7 +387,7 @@ func (h *Handler) handleRender(ctx context.Context, req model.SlotRequest, slotN
 				Actions: []model.SlotAction{
 					{
 						ID:      "ai-register",
-						Label:   aiLabel,
+						Label:   "",
 						Icon:    "sparkles",
 						Tone:    "active",
 						Tooltip: aiTip,
@@ -1081,14 +1079,16 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 		if svc.ActiveURL != nil && *svc.ActiveURL != "" {
 			actions = append(actions, model.SlotAction{
 				ID:      "open-url:" + svc.ID,
-				Label:   pickLang(isZh, "预览", "Open"),
+				Label:   "",
+				Icon:    "push",
 				Tone:    "info",
 				Tooltip: pickLang(isZh, "预览 "+*svc.ActiveURL, "Preview "+*svc.ActiveURL),
 			})
 		}
 		actions = append(actions, model.SlotAction{
 			ID:      "stop:" + svc.ID,
-			Label:   pickLang(isZh, "停止", "Stop"),
+			Label:   "",
+			Icon:    "pull",
 			Tone:    "error",
 			Tooltip: pickLang(isZh, "停止", "Stop"),
 		})
@@ -1099,7 +1099,8 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 		iconTone = "info"
 		actions = append(actions, model.SlotAction{
 			ID:      "stop:" + svc.ID,
-			Label:   pickLang(isZh, "停止", "Stop"),
+			Label:   "",
+			Icon:    "pull",
 			Tone:    "neutral",
 			Tooltip: pickLang(isZh, "停止", "Stop"),
 		})
@@ -1121,7 +1122,7 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 		}
 		actions = append(actions, model.SlotAction{
 			ID:      "takeover:" + svc.ID,
-			Label:   pickLang(isZh, "接管", "Takeover"),
+			Label:   "",
 			Icon:    "alert",
 			Tone:    "warn",
 			Tooltip: pickLang(isZh, "接管并启动", "Takeover and start"),
@@ -1139,14 +1140,14 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 		actions = append(actions,
 			model.SlotAction{
 				ID:      "ai-fix:" + svc.ID,
-				Label:   pickLang(isZh, "AI 修复", "AI Fix"),
+				Label:   "",
 				Icon:    "sparkles",
 				Tone:    "active",
 				Tooltip: pickLang(isZh, "AI 修复", "AI Fix"),
 			},
 			model.SlotAction{
 				ID:      "start:" + svc.ID,
-				Label:   pickLang(isZh, "重试", "Retry"),
+				Label:   "",
 				Icon:    "refresh",
 				Tone:    "neutral",
 				Tooltip: pickLang(isZh, "重试", "Retry"),
@@ -1156,7 +1157,8 @@ func buildServiceRow(svc model.ServiceView, isZh bool, repoPrefix string) model.
 	default:
 		actions = append(actions, model.SlotAction{
 			ID:      "start:" + svc.ID,
-			Label:   pickLang(isZh, "启动", "Start"),
+			Label:   "",
+			Icon:    "push",
 			Tone:    "active",
 			Tooltip: pickLang(isZh, "启动", "Start"),
 		})
@@ -1203,7 +1205,7 @@ func buildDeliveryRow(del model.DeliveryView, isZh bool, repoPrefix string) mode
 		if del.Artifact != nil && del.Artifact.Path != "" {
 			actions = append(actions, model.SlotAction{
 				ID:      "reveal:" + del.ID,
-				Label:   pickLang(isZh, "定位", "Reveal"),
+				Label:   "",
 				Icon:    "folder",
 				Tone:    "info",
 				Tooltip: pickLang(isZh, "定位产物", "Reveal artifact"),
@@ -1211,7 +1213,7 @@ func buildDeliveryRow(del model.DeliveryView, isZh bool, repoPrefix string) mode
 		}
 		actions = append(actions, model.SlotAction{
 			ID:      "build:" + del.ID,
-			Label:   pickLang(isZh, "重打", "Rebuild"),
+			Label:   "",
 			Icon:    "refresh",
 			Tone:    "neutral",
 			Tooltip: pickLang(isZh, "重新打包", "Rebuild"),
@@ -1229,14 +1231,14 @@ func buildDeliveryRow(del model.DeliveryView, isZh bool, repoPrefix string) mode
 		actions = append(actions,
 			model.SlotAction{
 				ID:      "ai-fix:" + del.ID,
-				Label:   pickLang(isZh, "AI 修复", "AI Fix"),
+				Label:   "",
 				Icon:    "sparkles",
 				Tone:    "active",
 				Tooltip: pickLang(isZh, "AI 修复", "AI Fix"),
 			},
 			model.SlotAction{
 				ID:      "build:" + del.ID,
-				Label:   pickLang(isZh, "重试", "Retry"),
+				Label:   "",
 				Icon:    "refresh",
 				Tone:    "neutral",
 				Tooltip: pickLang(isZh, "重试打包", "Retry build"),
@@ -1246,7 +1248,8 @@ func buildDeliveryRow(del model.DeliveryView, isZh bool, repoPrefix string) mode
 	default:
 		actions = append(actions, model.SlotAction{
 			ID:      "build:" + del.ID,
-			Label:   pickLang(isZh, "打包", "Build"),
+			Label:   "",
+			Icon:    "pull",
 			Tone:    "active",
 			Tooltip: pickLang(isZh, "打包", "Build"),
 		})

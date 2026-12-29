@@ -52,6 +52,7 @@ const state = {
   scenarios: [],
   onlyRunning: false,
   popoverOpen: false,
+  popoverRepoId: null,
   popoverExpandedRepos: new Set(),
   footerExpanded: false,
   registering: false,
@@ -246,6 +247,21 @@ function getItemRepoId(item, view) {
 
 function makeItemKey(repoId, itemId) {
   return repoId ? `${repoId}:${itemId}` : String(itemId || '');
+}
+
+function itemShowKeys(repoId, itemId) {
+  const key = makeItemKey(repoId, itemId);
+  if (repoId && itemId && itemId !== key) {
+    return [key, itemId];
+  }
+  return [key];
+}
+
+function closePopover(view = state.view) {
+  state.popoverOpen = false;
+  state.popoverRepoId = null;
+  renderPopover(view);
+  renderHeader(view);
 }
 
 function isRepoHidden(view, repoId) {
@@ -836,19 +852,52 @@ function renderHeader(view) {
   if (multi) {
     const visibleCount = view.repos.filter((r) => !isRepoHidden(view, r.id)).length;
     const totalCount = view.repos.length;
+    const isTopOpen = state.popoverOpen && !state.popoverRepoId;
     actions.push(
       h('button', {
         type: 'button',
-        className: state.popoverOpen ? 'btn btn-primary tabular' : 'btn tabular',
+        className: isTopOpen ? 'btn btn-primary tabular' : 'btn tabular',
         title: '管理仓库显隐与全启项',
-        'aria-expanded': String(state.popoverOpen),
+        'aria-expanded': String(isTopOpen),
         onClick: stopProp(() => {
-          state.popoverOpen = !state.popoverOpen;
-          renderPopover(view);
-          renderHeader(view);
+          if (isTopOpen) {
+            closePopover(view);
+          } else {
+            state.popoverOpen = true;
+            state.popoverRepoId = null;
+            renderPopover(view);
+            renderHeader(view);
+          }
         }),
       }, [createIcon('sliders'), `${visibleCount}/${totalCount}`]),
     );
+  } else if (view?.registered) {
+    const allServices = Array.isArray(view.services) ? view.services : [];
+    const allDeliveries = Array.isArray(view.deliveries) ? view.deliveries : [];
+    const totalItems = allServices.length + allDeliveries.length;
+    if (totalItems > 0) {
+      const visibleItems = allServices.filter((s) => !isItemHidden(view, getItemRepoId(s, view), s.id)).length
+        + allDeliveries.filter((d) => !isItemHidden(view, getItemRepoId(d, view), d.id)).length;
+      const isSingleOpen = state.popoverOpen && state.popoverRepoId === '__single__';
+      actions.push(
+        h('button', {
+          type: 'button',
+          className: isSingleOpen ? 'btn btn-primary tabular' : 'btn tabular',
+          title: '管理可见运行与交付',
+          'aria-expanded': String(isSingleOpen),
+          onClick: stopProp(() => {
+            if (isSingleOpen) {
+              closePopover(view);
+            } else {
+              state.popoverOpen = true;
+              state.popoverRepoId = '__single__';
+              renderPopover(view);
+              renderHeader(view);
+            }
+          }),
+        }, [createIcon('sliders'), `${visibleItems}/${totalItems}`]),
+      );
+    }
   }
 
   actions.push(
@@ -954,12 +1003,203 @@ function renderControlStrip(view) {
   );
 }
 
+function renderRepoItemsPopover(view, targetRepoId) {
+  const isSingle = targetRepoId === '__single__';
+  const services = Array.isArray(view.services) ? view.services : [];
+  const deliveries = Array.isArray(view.deliveries) ? view.deliveries : [];
+
+  let repoId = '';
+  let repoName = '';
+  let allServices = [];
+  let allDeliveries = [];
+
+  if (isSingle) {
+    repoId = view.repos?.[0]?.id || '';
+    repoName = view.displayName || view.repos?.[0]?.name || '当前仓库';
+    allServices = services;
+    allDeliveries = deliveries;
+  } else {
+    const repo = Array.isArray(view.repos) ? view.repos.find((r) => r.id === targetRepoId) : null;
+    if (!repo) {
+      closePopover(view);
+      return;
+    }
+    repoId = repo.id;
+    repoName = repo.name;
+    allServices = services.filter((s) => s.repo === repo.id);
+    allDeliveries = deliveries.filter((d) => d.repo === repo.id);
+  }
+
+  const resolveRepoId = (item) => (isSingle ? getItemRepoId(item, view) : repoId);
+  const svcHideKeys = allServices.map((s) => makeItemKey(resolveRepoId(s), s.id));
+  const svcShowKeys = allServices.flatMap((s) => itemShowKeys(resolveRepoId(s), s.id));
+  const delHideKeys = allDeliveries.map((d) => makeItemKey(resolveRepoId(d), d.id));
+  const delShowKeys = allDeliveries.flatMap((d) => itemShowKeys(resolveRepoId(d), d.id));
+  const allShowKeys = [...svcShowKeys, ...delShowKeys];
+
+  const visibleSvcCount = allServices.filter((s) => !isItemHidden(view, resolveRepoId(s), s.id)).length;
+  const visibleDelCount = allDeliveries.filter((d) => !isItemHidden(view, resolveRepoId(d), d.id)).length;
+
+  const listChildren = [];
+  if (allServices.length > 0) {
+    listChildren.push(
+      h('div', { className: 'pop-section-head' }, [
+        h('span', { className: 'pop-section-title', text: `运行 ${visibleSvcCount}/${allServices.length}` }),
+        h('button', {
+          type: 'button',
+          className: 'btn-link',
+          text: visibleSvcCount > 0 ? '全隐' : '全显',
+          onClick: stopProp(() => {
+            if (visibleSvcCount > 0) {
+              void updateUiPrefs({ hideItems: svcHideKeys });
+            } else {
+              void updateUiPrefs({ showItems: svcShowKeys });
+            }
+          }),
+        }),
+      ]),
+    );
+    for (const s of allServices) {
+      const rId = resolveRepoId(s);
+      const key = makeItemKey(rId, s.id);
+      const showKeys = itemShowKeys(rId, s.id);
+      const itemHidden = isItemHidden(view, rId, s.id);
+      const excluded = isStartupExcluded(view, s);
+      listChildren.push(
+        h('div', { className: 'pop-sub-row is-repo-scoped' }, [
+          h('div', { className: 'pop-sub-main' }, [
+            h('button', {
+              type: 'button',
+              className: itemHidden ? 'vis-check' : 'vis-check is-checked',
+              'aria-label': itemHidden ? `显示 ${s.name}` : `隐藏 ${s.name}`,
+              onClick: stopProp(() => {
+                void updateUiPrefs(itemHidden ? { showItems: showKeys } : { hideItems: [key] });
+              }),
+            }, itemHidden ? [] : [createIcon('check')]),
+            h('span', { className: `status-dot is-${s.status || 'stopped'}` }),
+            h('span', {
+              className: itemHidden ? 'pop-sub-name is-hidden' : 'pop-sub-name',
+              text: s.name,
+            }),
+          ]),
+          h('button', {
+            type: 'button',
+            className: excluded ? 'bolt-toggle' : 'bolt-toggle is-on',
+            title: excluded ? '不随全启（点击开启）' : '随全启（点击改为手动）',
+            onClick: stopProp(() => {
+              void updateUiPrefs({ setAutoStart: { [key]: excluded } });
+            }),
+          }, [createIcon('bolt'), excluded ? '手动' : '全启']),
+        ]),
+      );
+    }
+  }
+
+  if (allDeliveries.length > 0) {
+    listChildren.push(
+      h('div', { className: 'pop-section-head' }, [
+        h('span', { className: 'pop-section-title', text: `交付 ${visibleDelCount}/${allDeliveries.length}` }),
+        h('button', {
+          type: 'button',
+          className: 'btn-link',
+          text: visibleDelCount > 0 ? '全隐' : '全显',
+          onClick: stopProp(() => {
+            if (visibleDelCount > 0) {
+              void updateUiPrefs({ hideItems: delHideKeys });
+            } else {
+              void updateUiPrefs({ showItems: delShowKeys });
+            }
+          }),
+        }),
+      ]),
+    );
+    for (const d of allDeliveries) {
+      const rId = resolveRepoId(d);
+      const key = makeItemKey(rId, d.id);
+      const showKeys = itemShowKeys(rId, d.id);
+      const itemHidden = isItemHidden(view, rId, d.id);
+      listChildren.push(
+        h('div', { className: 'pop-sub-row is-repo-scoped' }, [
+          h('div', { className: 'pop-sub-main' }, [
+            h('button', {
+              type: 'button',
+              className: itemHidden ? 'vis-check' : 'vis-check is-checked',
+              'aria-label': itemHidden ? `显示 ${d.name}` : `隐藏 ${d.name}`,
+              onClick: stopProp(() => {
+                void updateUiPrefs(itemHidden ? { showItems: showKeys } : { hideItems: [key] });
+              }),
+            }, itemHidden ? [] : [createIcon('check')]),
+            h('span', {
+              className: itemHidden ? 'pop-sub-name is-hidden' : 'pop-sub-name',
+              text: d.name,
+            }),
+          ]),
+          h('span', { className: 'item-meta', text: '交付' }),
+        ]),
+      );
+    }
+  }
+
+  const quickActions = [
+    h('button', {
+      type: 'button',
+      className: 'btn-link',
+      text: '全显',
+      onClick: stopProp(() => {
+        void updateUiPrefs({ showItems: allShowKeys });
+      }),
+    }),
+  ];
+  if (allServices.length > 0 && allDeliveries.length > 0) {
+    quickActions.push(
+      h('button', {
+        type: 'button',
+        className: 'btn-link',
+        text: '仅运行',
+        onClick: stopProp(() => {
+          void updateUiPrefs({ showItems: svcShowKeys, hideItems: delHideKeys });
+        }),
+      }),
+      h('button', {
+        type: 'button',
+        className: 'btn-link',
+        text: '仅交付',
+        onClick: stopProp(() => {
+          void updateUiPrefs({ showItems: delShowKeys, hideItems: svcHideKeys });
+        }),
+      }),
+    );
+  }
+  quickActions.push(
+    h('button', {
+      type: 'button',
+      className: 'btn btn-icon btn-ghost',
+      'aria-label': '关闭',
+      onClick: stopProp(() => closePopover(view)),
+    }, [createIcon('close')]),
+  );
+
+  const titleText = `${repoName} · 可见运行与交付`;
+  el.visibilityPopover.replaceChildren(
+    h('div', { className: 'popover-header' }, [
+      h('span', { className: 'popover-title', text: titleText, title: titleText }),
+      h('div', { className: 'popover-quick' }, quickActions),
+    ]),
+    h('div', { className: 'popover-list' }, listChildren),
+  );
+}
+
 function renderPopover(view) {
-  if (!isMultiRepo(view) || !state.popoverOpen) {
+  if (!state.popoverOpen || (!isMultiRepo(view) && state.popoverRepoId !== '__single__')) {
     el.popoverBackdrop.hidden = true;
     return;
   }
   el.popoverBackdrop.hidden = false;
+
+  if (state.popoverRepoId) {
+    renderRepoItemsPopover(view, state.popoverRepoId);
+    return;
+  }
 
   const services = Array.isArray(view.services) ? view.services : [];
   const deliveries = Array.isArray(view.deliveries) ? view.deliveries : [];
@@ -969,8 +1209,8 @@ function renderPopover(view) {
     const summary = computeRepoStatus(view, repo.id);
     const allServices = services.filter((s) => s.repo === repo.id);
     const allDeliveries = deliveries.filter((d) => d.repo === repo.id);
-    const hasMultipleItems = (allServices.length + allDeliveries.length) > 1;
-    const expanded = hasMultipleItems && state.popoverExpandedRepos.has(repo.id);
+    const hasItems = (allServices.length + allDeliveries.length) > 0;
+    const expanded = hasItems && state.popoverExpandedRepos.has(repo.id);
 
     const row = h('div', { className: 'pop-repo-row' }, [
       h('div', {
@@ -1003,12 +1243,13 @@ function renderPopover(view) {
           onClick: stopProp(() => {
             state.onlyRunning = false;
             state.popoverOpen = false;
+            state.popoverRepoId = null;
             void updateUiPrefs({ onlyRepos: [repo.id], expandRepos: [repo.id] }, () => {
               showToast(`仅显示 ${repo.name}`);
             });
           }),
         }),
-        hasMultipleItems
+        hasItems
           ? h('button', {
               type: 'button',
               className: 'btn btn-icon btn-ghost',
@@ -1032,6 +1273,7 @@ function renderPopover(view) {
       const subRows = [
         ...allServices.map((s) => {
           const key = makeItemKey(repo.id, s.id);
+          const showKeys = itemShowKeys(repo.id, s.id);
           const itemHidden = isItemHidden(view, repo.id, s.id);
           const excluded = isStartupExcluded(view, s);
           return h('div', { className: 'pop-sub-row' }, [
@@ -1041,7 +1283,7 @@ function renderPopover(view) {
                 className: itemHidden ? 'vis-check' : 'vis-check is-checked',
                 'aria-label': itemHidden ? `显示 ${s.name}` : `隐藏 ${s.name}`,
                 onClick: stopProp(() => {
-                  void updateUiPrefs(itemHidden ? { showItems: [key] } : { hideItems: [key] });
+                  void updateUiPrefs(itemHidden ? { showItems: showKeys } : { hideItems: [key] });
                 }),
               }, itemHidden ? [] : [createIcon('check')]),
               h('span', {
@@ -1061,6 +1303,7 @@ function renderPopover(view) {
         }),
         ...allDeliveries.map((d) => {
           const key = makeItemKey(repo.id, d.id);
+          const showKeys = itemShowKeys(repo.id, d.id);
           const itemHidden = isItemHidden(view, repo.id, d.id);
           return h('div', { className: 'pop-sub-row' }, [
             h('div', { className: 'pop-sub-main' }, [
@@ -1069,7 +1312,7 @@ function renderPopover(view) {
                 className: itemHidden ? 'vis-check' : 'vis-check is-checked',
                 'aria-label': itemHidden ? `显示 ${d.name}` : `隐藏 ${d.name}`,
                 onClick: stopProp(() => {
-                  void updateUiPrefs(itemHidden ? { showItems: [key] } : { hideItems: [key] });
+                  void updateUiPrefs(itemHidden ? { showItems: showKeys } : { hideItems: [key] });
                 }),
               }, itemHidden ? [] : [createIcon('check')]),
               h('span', {
@@ -1110,11 +1353,7 @@ function renderPopover(view) {
           type: 'button',
           className: 'btn btn-icon btn-ghost',
           'aria-label': '关闭',
-          onClick: stopProp(() => {
-            state.popoverOpen = false;
-            renderPopover(view);
-            renderHeader(view);
-          }),
+          onClick: stopProp(() => closePopover(view)),
         }, [createIcon('close')]),
       ]),
     ]),
@@ -1422,6 +1661,15 @@ function collectCollapsedChips(services, deliveries) {
 function renderRepoGroup(view, repo) {
   const services = getRepoServices(view, repo.id);
   const deliveries = getRepoDeliveries(view, repo.id);
+  const allServices = getRepoServices(view, repo.id, true);
+  const allDeliveries = getRepoDeliveries(view, repo.id, true);
+  const totalItems = allServices.length + allDeliveries.length;
+  const visibleItems = services.length + deliveries.length;
+  const hasHiddenItems = totalItems > 0 && visibleItems < totalItems;
+  const allShowKeys = [
+    ...allServices.flatMap((s) => itemShowKeys(repo.id, s.id)),
+    ...allDeliveries.flatMap((d) => itemShowKeys(repo.id, d.id)),
+  ];
   const summary = computeRepoStatus(view, repo.id);
   const collapsed = isRepoCollapsed(view, repo.id);
   const collapsedChips = collapsed ? collectCollapsedChips(services, deliveries) : [];
@@ -1450,6 +1698,31 @@ function renderRepoGroup(view, repo) {
         disabled: state.busyKeys.has(`svc:start_repo:${repo.id}`),
         onClick: stopProp(() => handleServiceAction('start_repo', undefined, { repoId: repo.id })),
       }, [createIcon('play')]),
+    );
+  }
+  if (totalItems > 0) {
+    const isRepoPopOpen = state.popoverOpen && state.popoverRepoId === repo.id;
+    const visLabel = hasHiddenItems ? `可见运行与交付 (${visibleItems}/${totalItems})` : '可见运行与交付';
+    const visClass = [
+      'btn btn-icon btn-ghost repo-vis-btn',
+      hasHiddenItems ? 'is-filtered' : '',
+      isRepoPopOpen ? 'is-active' : '',
+    ].filter(Boolean).join(' ');
+    headerControls.push(
+      h('button', {
+        type: 'button',
+        className: visClass,
+        title: visLabel,
+        'aria-label': visLabel,
+        'aria-expanded': String(isRepoPopOpen),
+        onClick: stopProp(() => {
+          const same = state.popoverOpen && state.popoverRepoId === repo.id;
+          state.popoverOpen = !same;
+          state.popoverRepoId = same ? null : repo.id;
+          renderPopover(view);
+          renderHeader(view);
+        }),
+      }, [createIcon('sliders')]),
     );
   }
   headerControls.push(
@@ -1515,7 +1788,28 @@ function renderRepoGroup(view, repo) {
       } else {
         rows.push(
           h('div', { className: 'item-row' }, [
-            h('span', { className: 'item-meta', text: '全部细项已隐藏' }),
+            h('span', { className: 'item-meta', text: '全部运行与交付已隐藏' }),
+            h('div', { className: 'strip-actions' }, [
+              h('button', {
+                type: 'button',
+                className: 'btn-link',
+                text: '管理',
+                onClick: stopProp(() => {
+                  state.popoverOpen = true;
+                  state.popoverRepoId = repo.id;
+                  renderPopover(view);
+                  renderHeader(view);
+                }),
+              }),
+              h('button', {
+                type: 'button',
+                className: 'btn-link',
+                text: '全显',
+                onClick: stopProp(() => {
+                  void updateUiPrefs({ showItems: allShowKeys });
+                }),
+              }),
+            ]),
           ]),
         );
       }
@@ -1551,12 +1845,14 @@ function renderContent(view) {
 
   // Single-repo flat fallback (zero multi-repo chrome)
   if (!isMultiRepo(view)) {
+    const visibleServices = services.filter((s) => !isItemHidden(view, getItemRepoId(s, view), s.id));
+    const visibleDeliveries = deliveries.filter((d) => !isItemHidden(view, getItemRepoId(d, view), d.id));
     const nodes = [];
 
-    if (services.length > 0) {
-      const runningCount = services.filter((item) => item.status === 'running').length;
+    if (visibleServices.length > 0) {
+      const runningCount = visibleServices.filter((item) => item.status === 'running').length;
       const bulkActions = [];
-      if (runningCount < services.length) {
+      if (runningCount < visibleServices.length) {
         bulkActions.push(
           h('button', {
             type: 'button',
@@ -1581,37 +1877,66 @@ function renderContent(view) {
       nodes.push(
         h('section', { className: 'flat-section' }, [
           h('div', { className: 'flat-header' }, [
-            h('h2', { className: 'flat-title', text: `服务 ${runningCount}/${services.length}` }),
+            h('h2', { className: 'flat-title', text: `服务 ${runningCount}/${visibleServices.length}` }),
             h('div', { className: 'strip-actions' }, bulkActions),
           ]),
-          ...services.map((s) => renderServiceRow(view, s, true)),
+          ...visibleServices.map((s) => renderServiceRow(view, s, true)),
         ]),
       );
     }
 
-    if (deliveries.length > 0) {
+    if (visibleDeliveries.length > 0) {
       nodes.push(
         h('section', { className: 'flat-section' }, [
           h('div', { className: 'flat-header' }, [
             h('h2', { className: 'flat-title', text: '交付' }),
           ]),
-          ...deliveries.map((d) => renderDeliveryRow(d, true)),
+          ...visibleDeliveries.map((d) => renderDeliveryRow(d, true)),
         ]),
       );
     }
 
     if (nodes.length === 0) {
-      nodes.push(
-        h('div', { className: 'empty-state' }, [
-          h('p', { className: 'empty-title', text: '暂未注册运行项' }),
-          h('button', {
-            type: 'button',
-            className: 'btn btn-primary',
-            disabled: state.registering,
-            onClick: () => handleAiHandoff('register'),
-          }, [createIcon('sparkles'), state.registering ? 'AI 识别中…' : 'AI 注册']),
-        ]),
-      );
+      if ((services.length + deliveries.length) > 0) {
+        nodes.push(
+          h('div', { className: 'empty-state' }, [
+            h('p', { className: 'empty-title', text: '全部运行与交付已隐藏' }),
+            h('div', { className: 'strip-actions' }, [
+              h('button', {
+                type: 'button',
+                className: 'btn',
+                text: '管理显隐',
+                onClick: () => {
+                  state.popoverOpen = true;
+                  state.popoverRepoId = '__single__';
+                  renderPopover(view);
+                  renderHeader(view);
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'btn btn-primary',
+                text: '全显',
+                onClick: () => {
+                  void updateUiPrefs({ hiddenItems: [] });
+                },
+              }),
+            ]),
+          ]),
+        );
+      } else {
+        nodes.push(
+          h('div', { className: 'empty-state' }, [
+            h('p', { className: 'empty-title', text: '暂未注册运行项' }),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-primary',
+              disabled: state.registering,
+              onClick: () => handleAiHandoff('register'),
+            }, [createIcon('sparkles'), state.registering ? 'AI 识别中…' : 'AI 注册']),
+          ]),
+        );
+      }
     }
 
     el.content.replaceChildren(...nodes);
@@ -2042,9 +2367,7 @@ function render() {
 
 el.popoverBackdrop.addEventListener('click', (event) => {
   if (event.target === el.popoverBackdrop) {
-    state.popoverOpen = false;
-    renderPopover(state.view);
-    renderHeader(state.view);
+    closePopover(state.view);
   }
 });
 
@@ -2059,9 +2382,7 @@ document.addEventListener('keydown', (event) => {
     if (state.modal) {
       closeModal();
     } else if (state.popoverOpen) {
-      state.popoverOpen = false;
-      renderPopover(state.view);
-      renderHeader(state.view);
+      closePopover(state.view);
     }
   }
 });
