@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "displayName": "AGY Runner",
+  "services": [
+    {
+      "command": "node sidecars/runner/main.mjs --demo --port 17920",
+      "cwd": ".",
+      "expectedPort": 17920,
+      "healthPath": "/",
+      "id": "demo-preview",
+      "name": "Demo 预览",
+      "protocol": "http",
+      "urlTemplate": "http://127.0.0.1:{port}/?demo=1"
+    },
+    {
+      "command": "node sidecars/runner/main.mjs --port 17921",
+      "cwd": ".",
+      "expectedPort": 17921,
+      "healthPath": "/",
+      "id": "standalone",
+      "name": "独立控制台",
+      "protocol": "http",
+      "urlTemplate": "http://127.0.0.1:{port}"
+    }
+  ],
+  "deliveries": []
+}
