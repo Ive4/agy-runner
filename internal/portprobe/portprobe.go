@@ -274,6 +274,11 @@ func (p *Prober) Snapshot(ctx context.Context, forceFresh bool) (*model.PortSnap
 	return snap, err
 }
 
+// InvalidateCache invalidates the cached listener snapshot so the next read refreshes.
+func (p *Prober) InvalidateCache() {
+	p.InvalidatePort(0)
+}
+
 // InvalidatePort invalidates the cached listener snapshot so the next read refreshes.
 func (p *Prober) InvalidatePort(_ int) {
 	p.mu.Lock()
@@ -281,6 +286,12 @@ func (p *Prober) InvalidatePort(_ int) {
 	p.cachedAt = time.Time{}
 	p.gen++
 	p.mu.Unlock()
+}
+
+// InspectPortOwnerFromSnapshot resolves ownership and workspace relation for a port
+// using an already-captured PortSnapshot without performing any OS syscalls.
+func (p *Prober) InspectPortOwnerFromSnapshot(snap *model.PortSnapshot, port int, workspacePath string) model.PortOwnerInfo {
+	return InspectPortOwnerFromSnapshot(snap, port, workspacePath)
 }
 
 // InspectPortOwnerFromSnapshot resolves ownership and workspace relation for a port
