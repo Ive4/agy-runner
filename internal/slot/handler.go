@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
+	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -169,12 +170,17 @@ func (h *Handler) computeMultiRootID(paths []string) string {
 	if h.cfg.ComputeMultiRootIDFn != nil {
 		return h.cfg.ComputeMultiRootIDFn(paths)
 	}
-	joined := strings.Join(paths, "\n")
-	if runtime.GOOS == "windows" {
-		joined = strings.ToLower(joined)
+	keys := make([]string, len(paths))
+	for i, p := range paths {
+		if runtime.GOOS == "windows" {
+			keys[i] = strings.ToLower(p)
+		} else {
+			keys[i] = p
+		}
 	}
-	sum := sha256.Sum256([]byte("multi-root:" + joined))
-	return "multi-" + hex.EncodeToString(sum[:])[:12]
+	sort.Strings(keys)
+	sum := sha1.Sum([]byte("multi-root:\n" + strings.Join(keys, "\n")))
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 // Handle processes a single Powertools UI Slots v1 request.
@@ -393,6 +399,12 @@ func (h *Handler) handleRender(ctx context.Context, req model.SlotRequest, slotN
 		}
 	}
 
+	if headerActions == nil {
+		headerActions = []model.SlotAction{}
+	}
+	if rows == nil {
+		rows = []model.SlotRow{}
+	}
 	return model.SlotResponse{
 		ID:            req.ID,
 		OK:            true,

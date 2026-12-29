@@ -3,7 +3,7 @@
   "displayName": "AGY Runner",
   "services": [
     {
-      "command": "node sidecars/runner/main.mjs --demo --port 17920",
+      "command": "node bin/launch.mjs sidecar --demo --port 17920",
       "cwd": ".",
       "expectedPort": 17920,
       "healthPath": "/",
@@ -13,7 +13,7 @@
       "urlTemplate": "http://127.0.0.1:{port}/?demo=1"
     },
     {
-      "command": "node sidecars/runner/main.mjs --port 17921",
+      "command": "node bin/launch.mjs sidecar --port 17921",
       "cwd": ".",
       "expectedPort": 17921,
       "healthPath": "/",

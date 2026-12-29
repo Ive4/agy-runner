@@ -1,13 +1,14 @@
 package sidecar
 
 import (
-	"crypto/sha256"
+	"crypto/sha1"
 	"encoding/hex"
 	"errors"
 	"net/url"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -171,10 +172,15 @@ func defaultNormalizePaths(paths []string, single string) []string {
 
 func defaultComputeMultiRootID(paths []string) string {
 	norm := defaultNormalizePaths(paths, "")
-	joined := strings.Join(norm, "\n")
-	if runtime.GOOS == "windows" {
-		joined = strings.ToLower(joined)
+	keys := make([]string, len(norm))
+	for i, p := range norm {
+		if runtime.GOOS == "windows" {
+			keys[i] = strings.ToLower(p)
+		} else {
+			keys[i] = p
+		}
 	}
-	sum := sha256.Sum256([]byte("multi-root:" + joined))
-	return "multi-" + hex.EncodeToString(sum[:])[:12]
+	sort.Strings(keys)
+	sum := sha1.Sum([]byte("multi-root:\n" + strings.Join(keys, "\n")))
+	return hex.EncodeToString(sum[:])[:12]
 }

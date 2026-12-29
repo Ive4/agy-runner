@@ -247,3 +247,66 @@ func TestSlotOfflineFilterToggleAndStdioLoop(t *testing.T) {
 		t.Fatalf("expected offline ptFilter updated to delivery, got %+v", prefs.prefs.PtFilter)
 	}
 }
+
+func TestSlotEmptyRenderEmitsEmptyRowsArray(t *testing.T) {
+	dir := t.TempDir()
+	h := NewHandler(Config{
+		DataDir: dir,
+		GetProjectViewFn: func(context.Context, []string, string) (model.ProjectView, error) {
+			v := model.ProjectView{
+				Registered:    true,
+				WorkspacePath: "/empty",
+				DisplayName:   "Empty",
+				UiPrefs:       model.NewEmptyUiPrefs(),
+			}
+			v.EnsureNonNil()
+			return v, nil
+		},
+	})
+
+	// 1. Registered project with 0 items must emit "rows":[]
+	renderResp := h.Handle(context.Background(), model.SlotRequest{
+		ID:            1,
+		Op:            "render",
+		Slot:          "overview",
+		WorkspacePath: "/empty",
+		Language:      "zh-CN",
+	})
+	rawRender, err := json.Marshal(renderResp)
+	if err != nil {
+		t.Fatalf("marshal render: %v", err)
+	}
+	var renderMap map[string]any
+	if err := json.Unmarshal(rawRender, &renderMap); err != nil {
+		t.Fatalf("unmarshal render: %v", err)
+	}
+	rowsVal, hasRows := renderMap["rows"]
+	if !hasRows {
+		t.Fatalf("expected rows key in empty render JSON, got %s", string(rawRender))
+	}
+	rowsSlice, ok := rowsVal.([]any)
+	if !ok || len(rowsSlice) != 0 {
+		t.Fatalf("expected rows to be empty array [], got %#v", rowsVal)
+	}
+
+	// 2. Hidden render response keeps rows/headerActions omitted
+	hiddenResp := h.Handle(context.Background(), model.SlotRequest{
+		ID:   2,
+		Op:   "render",
+		Slot: "unknown-slot",
+	})
+	rawHidden, err := json.Marshal(hiddenResp)
+	if err != nil {
+		t.Fatalf("marshal hidden: %v", err)
+	}
+	var hiddenMap map[string]any
+	if err := json.Unmarshal(rawHidden, &hiddenMap); err != nil {
+		t.Fatalf("unmarshal hidden: %v", err)
+	}
+	if _, hasRows := hiddenMap["rows"]; hasRows {
+		t.Fatalf("expected rows omitted on hidden response, got %s", string(rawHidden))
+	}
+	if _, hasHA := hiddenMap["headerActions"]; hasHA {
+		t.Fatalf("expected headerActions omitted on hidden response, got %s", string(rawHidden))
+	}
+}

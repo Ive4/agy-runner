@@ -857,3 +857,50 @@ type SlotResponse struct {
 	OpenSidecar   *SidecarTarget `json:"openSidecar,omitempty"`
 	Refresh       *bool          `json:"refresh,omitempty"`
 }
+
+// MarshalJSON preserves omitted HeaderActions/Rows when nil while encoding
+// non-nil empty slices as [] (required by agy-powertools slot render parity).
+func (r SlotResponse) MarshalJSON() ([]byte, error) {
+	var headerActions *[]SlotAction
+	if r.HeaderActions != nil {
+		ha := r.HeaderActions
+		headerActions = &ha
+	}
+	var rows *[]SlotRow
+	if r.Rows != nil {
+		rs := r.Rows
+		rows = &rs
+	}
+	type wire struct {
+		ID            any            `json:"id"`
+		OK            bool           `json:"ok"`
+		Hidden        *bool          `json:"hidden,omitempty"`
+		Title         string         `json:"title,omitempty"`
+		Badge         string         `json:"badge,omitempty"`
+		BadgeTone     string         `json:"badgeTone,omitempty"`
+		DefaultOpen   *bool          `json:"defaultOpen,omitempty"`
+		HeaderActions *[]SlotAction  `json:"headerActions,omitempty"`
+		Rows          *[]SlotRow     `json:"rows,omitempty"`
+		EmptyText     string         `json:"emptyText,omitempty"`
+		Message       string         `json:"message,omitempty"`
+		Error         string         `json:"error,omitempty"`
+		OpenSidecar   *SidecarTarget `json:"openSidecar,omitempty"`
+		Refresh       *bool          `json:"refresh,omitempty"`
+	}
+	return json.Marshal(wire{
+		ID:            r.ID,
+		OK:            r.OK,
+		Hidden:        r.Hidden,
+		Title:         r.Title,
+		Badge:         r.Badge,
+		BadgeTone:     r.BadgeTone,
+		DefaultOpen:   r.DefaultOpen,
+		HeaderActions: headerActions,
+		Rows:          rows,
+		EmptyText:     r.EmptyText,
+		Message:       r.Message,
+		Error:         r.Error,
+		OpenSidecar:   r.OpenSidecar,
+		Refresh:       r.Refresh,
+	})
+}
