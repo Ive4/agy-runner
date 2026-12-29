@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "runner": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.mjs"
+      ],
+      "tools": {
+        "runner_get_project": {
+          "eager": true
+        },
+        "runner_register_project": {
+          "eager": true
+        },
+        "runner_upsert_item": {
+          "eager": true
+        },
+        "runner_trigger_item": {
+          "eager": true
+        },
+        "runner_list_running": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

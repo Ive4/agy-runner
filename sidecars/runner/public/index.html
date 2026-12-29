@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">
+  <title>AGY Runner</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/preload.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div id="demo-toolbar" class="demo-toolbar" hidden></div>
+  <div id="app" class="app-shell">
+    <header id="header" class="app-header"></header>
+    <main id="content" class="app-content">
+      <div class="empty-state"><p class="empty-title">加载中…</p></div>
+    </main>
+    <footer id="global-footer" class="global-footer" hidden></footer>
+  </div>
+  <div id="modal-root" class="modal-backdrop" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

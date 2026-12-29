@@ -1,0 +1,819 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { readJsonFile, resolveDaemonInfoPath, resolveDataDir } from '../../src/core/paths.mjs';
+import { createProcessManager } from '../../src/core/process-manager.mjs';
+import { createRegistryStore } from '../../src/core/registry-store.mjs';
+
+function isZhLanguage(lang) {
+  return typeof lang !== 'string' || !lang.trim() || lang.trim().toLowerCase().startsWith('zh');
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isHttpUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function runMacOpen(args) {
+  return new Promise((resolve) => {
+    try {
+      const child = spawn('open', args, {
+        shell: false,
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.once('error', (err) => resolve({ ok: false, error: err?.message || 'open failed' }));
+      child.once('spawn', () => {
+        child.unref();
+        resolve({ ok: true });
+      });
+    } catch (err) {
+      resolve({ ok: false, error: err?.message || 'open failed' });
+    }
+  });
+}
+
+function buildOfflineView(project, workspacePath) {
+  if (!project) {
+    return {
+      registered: false,
+      workspacePath,
+      displayName: path.basename(workspacePath || '') || 'project',
+      gitBranch: null,
+      isWorktree: false,
+      inheritedFrom: null,
+      inheritedName: null,
+      services: [],
+      deliveries: [],
+      otherRunning: [],
+    };
+  }
+  return {
+    registered: true,
+    workspacePath: project.workspacePath || workspacePath,
+    displayName: project.displayName || path.basename(project.workspacePath || workspacePath || '') || 'project',
+    gitBranch: project.gitBranch ?? null,
+    isWorktree: Boolean(project.isWorktree),
+    inheritedFrom: project.inheritedFrom ?? null,
+    inheritedName: project.inheritedName ?? null,
+    services: (Array.isArray(project.services) ? project.services : []).map((svc) => ({
+      id: svc.id,
+      name: svc.name,
+      command: svc.command,
+      expectedPort: svc.expectedPort ?? null,
+      status: 'stopped',
+      activePort: null,
+      activeUrl: null,
+      driftedFromPort: null,
+      external: false,
+      externalPid: null,
+      conflictKind: null,
+      conflictOwner: null,
+      errorSummary: null,
+    })),
+    deliveries: (Array.isArray(project.deliveries) ? project.deliveries : []).map((del) => ({
+      id: del.id,
+      name: del.name,
+      command: del.command,
+      status: 'idle',
+      durationMs: null,
+      durationText: null,
+      finishedAt: null,
+      artifact: null,
+      postActions: Array.isArray(del.postActions) ? del.postActions : [],
+      errorSummary: null,
+    })),
+    otherRunning: [],
+  };
+}
+
+function normalizeWorkspaceCandidate(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('file://')) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return '';
+    }
+  }
+  return trimmed;
+}
+
+function resolvePrimaryWorkspace(req) {
+  const candidates = (Array.isArray(req?.workspacePaths) ? req.workspacePaths : [])
+    .map(normalizeWorkspaceCandidate)
+    .filter(Boolean);
+  if (candidates.length === 0) return '';
+  if (typeof req?.workspacePath === 'string' && req.workspacePath.trim()) {
+    return normalizeWorkspaceCandidate(req.workspacePath);
+  }
+  return candidates[0];
+}
+
+async function callDaemon(op, payload, { dataDir, fetchImpl = fetch, timeoutMs = 4000 }) {
+  const daemonInfoPath = resolveDaemonInfoPath(dataDir);
+  const info = readJsonFile(daemonInfoPath, null);
+  if (
+    !info ||
+    !Number.isInteger(info.port) ||
+    info.port <= 0 ||
+    info.port > 65535 ||
+    typeof info.token !== 'string' ||
+    info.token.length === 0
+  ) {
+    return { available: false };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+
+  try {
+    const res = await fetchImpl(`http://127.0.0.1:${info.port}/internal/${op}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${info.token}`,
+      },
+      body: JSON.stringify(payload ?? {}),
+      signal: controller.signal,
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { available: false };
+    }
+    const text = await res.text();
+    let data;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      return { available: false };
+    }
+    if (!isPlainObject(data)) return { available: false };
+    if (!res.ok && data.ok !== false) return { available: false };
+    return { available: true, data };
+  } catch {
+    return { available: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function summarizeBadge(view, isZh) {
+  if (!view?.registered) {
+    return {
+      badge: isZh ? '未注册' : 'Setup',
+      badgeTone: 'neutral',
+    };
+  }
+  const services = Array.isArray(view.services) ? view.services : [];
+  const deliveries = Array.isArray(view.deliveries) ? view.deliveries : [];
+  const errorCount = services.filter((s) => s.status === 'error').length + deliveries.filter((d) => d.status === 'error').length;
+  const conflictCount = services.filter((s) => s.status === 'conflict').length;
+  const runningCount = services.filter((s) => s.status === 'running').length;
+
+  if (errorCount > 0) {
+    return {
+      badge: isZh ? `异常 ${errorCount}` : `${errorCount} error`,
+      badgeTone: 'critical',
+    };
+  }
+  if (conflictCount > 0) {
+    return {
+      badge: isZh ? `冲突 ${conflictCount}` : `${conflictCount} conflict`,
+      badgeTone: 'warning',
+    };
+  }
+  if (runningCount > 0 && services.length > 0) {
+    return {
+      badge: `${runningCount}/${services.length}`,
+      badgeTone: 'ok',
+    };
+  }
+  if (services.length > 0) {
+    return {
+      badge: `0/${services.length}`,
+      badgeTone: 'neutral',
+    };
+  }
+  return {
+    badge: isZh ? '就绪' : 'Ready',
+    badgeTone: 'neutral',
+  };
+}
+
+function buildHeaderActions(isZh) {
+  return [
+    {
+      id: 'open-panel',
+      label: isZh ? '面板' : 'Panel',
+      icon: 'panel',
+      tooltip: isZh ? '打开面板' : 'Open Panel',
+    },
+    {
+      id: 'refresh',
+      label: '',
+      icon: 'refresh',
+      tooltip: isZh ? '刷新' : 'Refresh',
+    },
+  ];
+}
+
+function buildServiceRow(svc, isZh) {
+  const portNum = svc.activePort ?? svc.expectedPort;
+  const baseName = svc.name || svc.id;
+  let title = portNum ? `${baseName} :${portNum}` : baseName;
+  let icon = 'server';
+  let iconTone = 'neutral';
+  const actions = [];
+  let tooltip = baseName;
+
+  if (svc.status === 'running') {
+    icon = 'check';
+    iconTone = 'ok';
+    if (svc.driftedFromPort && svc.activePort) {
+      tooltip = `${baseName} (${svc.driftedFromPort}→${svc.activePort})`;
+    } else if (svc.activeUrl) {
+      tooltip = svc.activeUrl;
+    }
+    if (svc.activeUrl) {
+      actions.push({
+        id: `open-url:${svc.id}`,
+        label: '',
+        icon: 'external',
+        tone: 'info',
+        tooltip: isZh ? `预览 ${svc.activeUrl}` : `Preview ${svc.activeUrl}`,
+      });
+    }
+    actions.push({
+      id: `stop:${svc.id}`,
+      label: '',
+      icon: 'stop',
+      tone: 'error',
+      tooltip: isZh ? '停止' : 'Stop',
+    });
+  } else if (svc.status === 'starting') {
+    title = isZh ? `${baseName} 启动中…` : `${baseName} Starting…`;
+    icon = 'refresh';
+    iconTone = 'info';
+    actions.push({
+      id: `stop:${svc.id}`,
+      label: '',
+      icon: 'stop',
+      tone: 'neutral',
+      tooltip: isZh ? '停止' : 'Stop',
+    });
+  } else if (svc.status === 'conflict') {
+    title = portNum
+      ? (isZh ? `${baseName} :${portNum} 占用` : `${baseName} :${portNum} busy`)
+      : (isZh ? `${baseName} 占用` : `${baseName} busy`);
+    icon = 'alert';
+    iconTone = 'warn';
+    if (svc.conflictOwner) {
+      tooltip = `${portNum ? `:${portNum} ` : ''}${svc.conflictOwner}`;
+    }
+    actions.push({
+      id: `takeover:${svc.id}`,
+      label: '',
+      icon: 'bolt',
+      tone: 'warn',
+      tooltip: isZh ? '接管并启动' : 'Takeover and start',
+    });
+  } else if (svc.status === 'error') {
+    const errText = svc.errorSummary || (isZh ? '异常' : 'Error');
+    title = `${baseName} ${errText}`;
+    icon = 'alert';
+    iconTone = 'error';
+    tooltip = errText;
+    actions.push({
+      id: `ai-fix:${svc.id}`,
+      label: '',
+      icon: 'sparkles',
+      tone: 'active',
+      tooltip: isZh ? 'AI 修复' : 'AI Fix',
+    });
+    actions.push({
+      id: `start:${svc.id}`,
+      label: '',
+      icon: 'refresh',
+      tone: 'neutral',
+      tooltip: isZh ? '重试' : 'Retry',
+    });
+  } else {
+    actions.push({
+      id: `start:${svc.id}`,
+      label: '',
+      icon: 'play',
+      tone: 'active',
+      tooltip: isZh ? '启动' : 'Start',
+    });
+  }
+
+  return {
+    id: svc.id,
+    title,
+    icon,
+    ...(iconTone !== 'neutral' ? { iconTone } : {}),
+    titleActionId: 'open-panel',
+    tooltip,
+    badges: [],
+    actions,
+  };
+}
+
+function buildDeliveryRow(del, isZh) {
+  const baseName = del.name || del.id;
+  let title = baseName;
+  let icon = 'package';
+  let iconTone = 'neutral';
+  const actions = [];
+  let tooltip = baseName;
+
+  if (del.status === 'building') {
+    title = isZh ? `${baseName} 打包中…` : `${baseName} Building…`;
+    icon = 'refresh';
+    iconTone = 'info';
+  } else if (del.status === 'delivered') {
+    title = del.artifact?.sizeFormatted ? `${baseName} ${del.artifact.sizeFormatted}` : baseName;
+    icon = 'check';
+    iconTone = 'ok';
+    if (del.artifact?.name) {
+      tooltip = del.artifact.name;
+    }
+    if (del.artifact?.path) {
+      actions.push({
+        id: `reveal:${del.id}`,
+        label: '',
+        icon: 'folder',
+        tone: 'info',
+        tooltip: isZh ? '定位产物' : 'Reveal artifact',
+      });
+    }
+    actions.push({
+      id: `build:${del.id}`,
+      label: '',
+      icon: 'refresh',
+      tone: 'neutral',
+      tooltip: isZh ? '重新打包' : 'Rebuild',
+    });
+  } else if (del.status === 'error') {
+    const errText = del.errorSummary || (isZh ? '失败' : 'Failed');
+    title = `${baseName} ${errText}`;
+    icon = 'alert';
+    iconTone = 'error';
+    tooltip = errText;
+    actions.push({
+      id: `ai-fix:${del.id}`,
+      label: '',
+      icon: 'sparkles',
+      tone: 'active',
+      tooltip: isZh ? 'AI 修复' : 'AI Fix',
+    });
+    actions.push({
+      id: `build:${del.id}`,
+      label: '',
+      icon: 'refresh',
+      tone: 'neutral',
+      tooltip: isZh ? '重试打包' : 'Retry build',
+    });
+  } else {
+    actions.push({
+      id: `build:${del.id}`,
+      label: '',
+      icon: 'package',
+      tone: 'active',
+      tooltip: isZh ? '打包' : 'Build',
+    });
+  }
+
+  return {
+    id: del.id,
+    title,
+    icon,
+    ...(iconTone !== 'neutral' ? { iconTone } : {}),
+    titleActionId: 'open-panel',
+    tooltip,
+    badges: [],
+    actions,
+  };
+}
+
+function parseActionTarget(actionId, fallbackRowId) {
+  const colonIdx = actionId.indexOf(':');
+  if (colonIdx === -1) {
+    return { verb: actionId, itemId: typeof fallbackRowId === 'string' ? fallbackRowId.trim() : '' };
+  }
+  return {
+    verb: actionId.slice(0, colonIdx),
+    itemId: actionId.slice(colonIdx + 1).trim() || (typeof fallbackRowId === 'string' ? fallbackRowId.trim() : ''),
+  };
+}
+
+function findService(view, itemId) {
+  return (Array.isArray(view?.services) ? view.services : []).find((s) => s.id === itemId) || null;
+}
+
+function findDelivery(view, itemId) {
+  return (Array.isArray(view?.deliveries) ? view.deliveries : []).find((d) => d.id === itemId) || null;
+}
+
+/**
+ * Create the Powertools UI Slots v1 NDJSON handler for AGY Runner.
+ */
+export function createSlotProviderHandler(deps = {}) {
+  const env = deps.env || process.env;
+  const fetchImpl = deps.fetchImpl || fetch;
+  const openUrlFn = deps.openUrl || ((url) => runMacOpen([url]));
+  const revealPathFn = deps.revealPath || ((filePath) => runMacOpen(['-R', filePath]));
+
+  const resolveDir = (req) => {
+    if (deps.dataDir) return deps.dataDir;
+    if (typeof req?.dataDir === 'string' && req.dataDir.trim()) return req.dataDir.trim();
+    return resolveDataDir(env);
+  };
+
+  const getStore = (dataDir) => deps.registryStore || createRegistryStore({ dataDir });
+  const getProcessManager = (registryStore, dataDir) => {
+    if (typeof deps.processManagerFactory === 'function') {
+      return deps.processManagerFactory({ registryStore, dataDir });
+    }
+    return createProcessManager({ registryStore, dataDir });
+  };
+
+  const loadProjectView = async (workspacePath, dataDir) => {
+    if (typeof deps.getProjectView === 'function') {
+      return deps.getProjectView(workspacePath, { dataDir });
+    }
+    const daemonRes = await callDaemon('get-project', { workspacePath }, { dataDir, fetchImpl, timeoutMs: 3000 });
+    if (daemonRes.available && daemonRes.data?.ok !== false && daemonRes.data?.view) {
+      return daemonRes.data.view;
+    }
+    const project = getStore(dataDir).getProject(workspacePath);
+    return buildOfflineView(project, workspacePath);
+  };
+
+  const triggerItem = async (workspacePath, itemId, action, dataDir) => {
+    if (typeof deps.triggerItem === 'function') {
+      return deps.triggerItem({ workspacePath, itemId, action, dataDir });
+    }
+    const timeoutMs = action === 'build' ? 120_000 : 40_000;
+    const daemonRes = await callDaemon(
+      'trigger-item',
+      { workspacePath, itemId, action },
+      { dataDir, fetchImpl, timeoutMs },
+    );
+    if (daemonRes.available) {
+      if (daemonRes.data?.ok === false) {
+        return { ok: false, error: daemonRes.data.error || 'Action failed', view: daemonRes.data.view };
+      }
+      return { ok: true, result: daemonRes.data.result, view: daemonRes.data.view };
+    }
+
+    const store = getStore(dataDir);
+    const pm = getProcessManager(store, dataDir);
+    let result;
+    if (action === 'build') {
+      result = await pm.runDelivery(workspacePath, itemId);
+      await pm.dispose?.().catch(() => {});
+    } else if (action === 'stop') {
+      result = await pm.stopService(workspacePath, itemId);
+      await pm.dispose?.().catch(() => {});
+    } else if (action === 'release_and_start') {
+      result = await pm.startService(workspacePath, itemId, { forceReleasePort: true });
+    } else if (action === 'restart') {
+      result = await pm.restartService(workspacePath, itemId);
+    } else {
+      result = await pm.startService(workspacePath, itemId);
+    }
+    return { ok: result?.ok !== false, result, error: result?.errorSummary || result?.error };
+  };
+
+  return async function handleSlotRequest(req = {}) {
+    const id = req.id;
+    const op = req.op;
+    const slot = req.slot || 'overview';
+    const isZh = isZhLanguage(req.language);
+    const dataDir = resolveDir(req);
+
+    try {
+      if (op === 'render') {
+        if (slot !== 'overview') {
+          return { id, ok: true, hidden: true };
+        }
+        const workspacePath = resolvePrimaryWorkspace(req);
+        if (!workspacePath) {
+          return { id, ok: true, hidden: true };
+        }
+
+        const view = await loadProjectView(workspacePath, dataDir);
+        const { badge, badgeTone } = summarizeBadge(view, isZh);
+        const headerActions = buildHeaderActions(isZh);
+
+        if (!view?.registered) {
+          return {
+            id,
+            ok: true,
+            hidden: false,
+            title: isZh ? '运行与交付' : 'Runner',
+            badge,
+            badgeTone,
+            defaultOpen: true,
+            headerActions,
+            rows: [
+              {
+                id: 'ai-register',
+                title: isZh ? '暂未注册运行项' : 'No registered items',
+                icon: 'sparkles',
+                iconTone: 'info',
+                titleActionId: 'ai-register',
+                tooltip: isZh ? 'AI 注册' : 'AI Register',
+                badges: [],
+                actions: [
+                  {
+                    id: 'ai-register',
+                    label: '',
+                    icon: 'sparkles',
+                    tone: 'active',
+                    tooltip: isZh ? 'AI 注册' : 'AI Register',
+                  },
+                ],
+              },
+            ],
+            emptyText: isZh ? '暂未注册运行项' : 'No registered items',
+          };
+        }
+
+        const services = Array.isArray(view.services) ? view.services : [];
+        const deliveries = Array.isArray(view.deliveries) ? view.deliveries : [];
+        const rows = [
+          ...services.map((svc) => buildServiceRow(svc, isZh)),
+          ...deliveries.map((del) => buildDeliveryRow(del, isZh)),
+        ];
+
+        return {
+          id,
+          ok: true,
+          hidden: false,
+          title: isZh ? '运行与交付' : 'Runner',
+          badge,
+          badgeTone,
+          defaultOpen: true,
+          headerActions,
+          rows,
+          emptyText: isZh ? '暂未注册运行项' : 'No registered items',
+        };
+      }
+
+      if (op === 'action') {
+        const actionId = typeof req.actionId === 'string' ? req.actionId.trim() : '';
+        const workspacePath = resolvePrimaryWorkspace(req);
+
+        if (actionId === 'open-panel') {
+          return {
+            id,
+            ok: true,
+            openSidecar: { title: 'AGY Runner', sidecarId: 'runner' },
+            refresh: false,
+          };
+        }
+
+        if (actionId === 'refresh') {
+          return {
+            id,
+            ok: true,
+            message: isZh ? '已刷新' : 'Refreshed',
+            refresh: true,
+          };
+        }
+
+        if (actionId === 'ai-register') {
+          if (typeof deps.onAiRegister === 'function') {
+            const res = await deps.onAiRegister({ workspacePath, dataDir, isZh, conversationId: req.conversationId });
+            return {
+              id,
+              ok: res?.ok !== false,
+              message: res?.message || (isZh ? '已发给 AI' : 'Sent to AI'),
+              openSidecar: res?.dispatched ? null : { title: 'AGY Runner', sidecarId: 'runner' },
+              refresh: true,
+            };
+          }
+          if (workspacePath) {
+            const daemonRes = await callDaemon(
+              'ai-handoff',
+              {
+                workspacePath,
+                mode: 'register',
+                conversationId: typeof req.conversationId === 'string' ? req.conversationId.trim() : '',
+              },
+              { dataDir, fetchImpl, timeoutMs: 12_000 },
+            );
+            if (daemonRes.available && daemonRes.data?.dispatched) {
+              return {
+                id,
+                ok: true,
+                message: daemonRes.data.mode === 'new_conversation'
+                  ? (isZh ? '已新建 AI 对话' : 'Opened AI chat')
+                  : (isZh ? '已发给当前对话' : 'Sent to chat'),
+                refresh: true,
+              };
+            }
+          }
+          return {
+            id,
+            ok: true,
+            message: isZh ? 'AI 注册' : 'AI Register',
+            openSidecar: { title: 'AGY Runner', sidecarId: 'runner' },
+            refresh: false,
+          };
+        }
+
+        if (!workspacePath) {
+          return {
+            id,
+            ok: false,
+            error: isZh ? '缺少工作区路径' : 'Missing workspace path',
+            refresh: false,
+          };
+        }
+
+        const { verb, itemId } = parseActionTarget(actionId, req.rowId);
+
+        if (verb === 'start' || verb === 'stop' || verb === 'takeover' || verb === 'build') {
+          if (!itemId) {
+            return {
+              id,
+              ok: false,
+              error: isZh ? '缺少目标项 ID' : 'Missing item id',
+              refresh: false,
+            };
+          }
+          const triggerAction = verb === 'takeover' ? 'release_and_start' : verb;
+          const res = await triggerItem(workspacePath, itemId, triggerAction, dataDir);
+          const ok = res?.ok !== false;
+          const labels = {
+            start: isZh ? '启动' : 'Start',
+            stop: isZh ? '停止' : 'Stop',
+            takeover: isZh ? '接管' : 'Takeover',
+            build: isZh ? '打包' : 'Build',
+          };
+          return {
+            id,
+            ok,
+            message: ok ? labels[verb] : '',
+            error: ok ? '' : (res?.error || (isZh ? '操作失败' : 'Operation failed')),
+            refresh: true,
+          };
+        }
+
+        if (verb === 'open-url') {
+          const view = await loadProjectView(workspacePath, dataDir);
+          const svc = findService(view, itemId);
+          const url = svc?.activeUrl || '';
+          if (!url || !isHttpUrl(url)) {
+            return {
+              id,
+              ok: false,
+              error: isZh ? '无可用地址' : 'No active URL',
+              refresh: false,
+            };
+          }
+          const opened = await openUrlFn(url);
+          if (opened?.ok === false) {
+            return {
+              id,
+              ok: false,
+              error: opened.error || (isZh ? '打开失败' : 'Open failed'),
+              refresh: false,
+            };
+          }
+          return {
+            id,
+            ok: true,
+            message: isZh ? '预览' : 'Preview',
+            refresh: false,
+          };
+        }
+
+        if (verb === 'reveal') {
+          const view = await loadProjectView(workspacePath, dataDir);
+          const del = findDelivery(view, itemId);
+          const artifactPath = del?.artifact?.path || '';
+          if (!artifactPath) {
+            return {
+              id,
+              ok: false,
+              error: isZh ? '无交付产物' : 'No artifact',
+              refresh: false,
+            };
+          }
+          const revealed = await revealPathFn(artifactPath);
+          if (revealed?.ok === false) {
+            return {
+              id,
+              ok: false,
+              error: revealed.error || (isZh ? '定位失败' : 'Reveal failed'),
+              refresh: false,
+            };
+          }
+          return {
+            id,
+            ok: true,
+            message: isZh ? '定位' : 'Reveal',
+            refresh: false,
+          };
+        }
+
+        if (verb === 'ai-fix') {
+          const view = await loadProjectView(workspacePath, dataDir);
+          const isDelivery = Boolean(findDelivery(view, itemId));
+          const daemonRes = await callDaemon(
+            'ai-handoff',
+            {
+              workspacePath,
+              mode: 'fix',
+              kind: isDelivery ? 'delivery' : 'service',
+              itemId,
+              conversationId: typeof req.conversationId === 'string' ? req.conversationId.trim() : '',
+            },
+            { dataDir, fetchImpl, timeoutMs: 12_000 },
+          );
+          if (daemonRes.available && daemonRes.data?.dispatched) {
+            return {
+              id,
+              ok: true,
+              message: daemonRes.data.mode === 'new_conversation'
+                ? (isZh ? '已新建 AI 对话' : 'Opened AI chat')
+                : (isZh ? '已发给当前对话' : 'Sent to chat'),
+              refresh: true,
+            };
+          }
+          return {
+            id,
+            ok: true,
+            message: isZh ? 'AI 修复' : 'AI Fix',
+            openSidecar: { title: 'AGY Runner', sidecarId: 'runner' },
+            refresh: false,
+          };
+        }
+
+        return {
+          id,
+          ok: false,
+          error: `Unsupported action: ${actionId}`,
+          refresh: false,
+        };
+      }
+
+      return { id, ok: false, error: `Unsupported op: ${String(op || '')}` };
+    } catch (err) {
+      return {
+        id,
+        ok: false,
+        error: typeof err?.message === 'string' && err.message.trim() ? err.message.trim() : (isZh ? '操作失败' : 'Operation failed'),
+        refresh: op === 'action',
+      };
+    }
+  };
+}
+
+function safeRealPath(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+function isDirectInvocation() {
+  const entryArg = process.argv[1];
+  if (!entryArg) return false;
+  return safeRealPath(entryArg) === safeRealPath(fileURLToPath(import.meta.url));
+}
+
+if (isDirectInvocation()) {
+  const handler = createSlotProviderHandler();
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let req;
+    try {
+      req = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    const response = await handler(req);
+    process.stdout.write(`${JSON.stringify(response)}\n`);
+  });
+}

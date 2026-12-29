@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "agy-runner",
+  "displayName": {
+    "zh-CN": "项目运行与交付",
+    "en": "Project Runner & Deliveries"
+  },
+  "description": {
+    "zh-CN": "在概览展示当前项目的常驻服务地址、一键启停与最新打包交付物，支持一键拉起 AI 自愈排障。",
+    "en": "Show live service URLs, quick start/stop, verified build deliverables, and one-click AI self-healing in Overview."
+  },
+  "runtime": "node",
+  "entry": "sidecars/runner/powertools-slot-provider.mjs",
+  "slots": ["overview"],
+  "permissions": ["workspace-read", "workspace-write"],
+  "sidecar": {
+    "title": "AGY Runner",
+    "id": "runner",
+    "handles": ["runner"]
+  }
+}
