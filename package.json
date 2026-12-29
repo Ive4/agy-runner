@@ -8,9 +8,10 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
-    "proto": "node sidecars/runner/main.mjs --demo --port 17920",
-    "start": "node sidecars/runner/main.mjs",
-    "mcp": "node mcp/server.mjs"
+    "build": "go build -trimpath -ldflags=\"-s -w\" -o bin/agy-runner ./cmd/agy-runner",
+    "test": "go test -v ./...",
+    "proto": "node bin/launch.mjs sidecar --demo --port 17920",
+    "start": "node bin/launch.mjs sidecar",
+    "mcp": "node bin/launch.mjs mcp"
   }
 }
