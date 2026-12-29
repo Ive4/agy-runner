@@ -9,7 +9,7 @@ import { createUiPrefsStore } from '../src/core/ui-prefs-store.mjs';
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = {
   name: 'agy-runner',
-  version: '0.1.1',
+  version: '0.1.2',
 };
 
 const REPO_SCHEMA = {

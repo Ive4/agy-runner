@@ -16,8 +16,9 @@ description: Analyze a project workspace (single-repo or multi-repo/monorepo) an
 ## 2. 分析与注册原则（支持单仓与多仓）
 
 1. 先调用 `runner_get_project` 查看当前 `workspacePath` 是否已注册（含 Git Worktree 继承与深度-1 子仓自动发现结果）。
-2. 检查项目根及子仓的清单文件（如 `package.json`、`Cargo.toml`、`pyproject.toml`、`Makefile`、`*.xcodeproj`、`Package.swift`、`docker-compose.yml`）。
-3. **多仓 / Monorepo 分组（可选）**：
+2. 检查项目根及子仓的清单文件（如 `package.json`、`pom.xml`、`build.gradle`、`go.mod`、`Cargo.toml`、`pyproject.toml`、`Makefile`、`project.config.json`、`manifest.json`、`*.xcodeproj`、`Package.swift`、`docker-compose.yml`）。
+3. **多仓 / 多根目录完整性**：当工作区包含多个根目录或多个独立 Git 子仓时，**必须遍历全部 Git 仓库**（前端、后端、小程序、工具库/脚本等），**严禁只注册第一个或仅前端仓库后就停止**；推荐对每个仓库分别以其自身路径作为 `workspacePath` 调用 `runner_register_project`。
+4. **多仓 / Monorepo 分组（可选）**：
    - `repos`：声明 `{ id, name, path, defaultHidden? }`；`defaultHidden: true` 用于低频仓（如后台或文档站），首次打开默认隐藏。
    - `services[].repo` / `deliveries[].repo`：绑定所属 `repo.id`。
    - `services[].autoStart`：默认 `true`；低频辅助服务（如 Storybook）设为 `false`，避免随 `start_visible` / 仓库级全启自动拉起。

@@ -3,7 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { isPathEqual, normalizeWorkspacePath, readJsonFile, resolveDaemonInfoPath, resolveDataDir } from '../../src/core/paths.mjs';
+import {
+  computeMultiRootProjectId,
+  isPathEqual,
+  normalizeWorkspacePath,
+  normalizeWorkspacePaths,
+  readJsonFile,
+  resolveDaemonInfoPath,
+  resolveDataDir,
+} from '../../src/core/paths.mjs';
 import { createProcessManager } from '../../src/core/process-manager.mjs';
 import { createRegistryStore } from '../../src/core/registry-store.mjs';
 import { createUiPrefsStore } from '../../src/core/ui-prefs-store.mjs';
@@ -172,15 +180,13 @@ function normalizeWorkspaceCandidate(raw) {
   }
 }
 
-function resolvePrimaryWorkspace(req) {
-  const candidates = (Array.isArray(req?.workspacePaths) ? req.workspacePaths : [])
-    .map(normalizeWorkspaceCandidate)
-    .filter(Boolean);
-  if (candidates.length === 0) return '';
-  if (typeof req?.workspacePath === 'string' && req.workspacePath.trim()) {
-    return normalizeWorkspaceCandidate(req.workspacePath);
-  }
-  return candidates[0];
+function resolveWorkspacePaths(req) {
+  return normalizeWorkspacePaths(req?.workspacePaths, req?.workspacePath);
+}
+
+function buildOfflineMultiRootView(wsList, registryStore, uiPrefsStore) {
+  const pm = createProcessManager({ registryStore, uiPrefsStore });
+  return pm.getMultiRootProjectView(wsList);
 }
 
 async function callDaemon(op, payload, { dataDir, fetchImpl = fetch, timeoutMs = 4000 }) {
@@ -526,26 +532,37 @@ export function createSlotProviderHandler(deps = {}) {
     return createProcessManager({ registryStore, dataDir, uiPrefsStore });
   };
 
-  const loadProjectView = async (workspacePath, dataDir) => {
+  const loadProjectView = async (wsList, dataDir) => {
+    const primary = wsList[0] || '';
     if (typeof deps.getProjectView === 'function') {
-      return deps.getProjectView(workspacePath, { dataDir });
+      return deps.getProjectView(primary, { dataDir, workspacePaths: wsList });
     }
-    const daemonRes = await callDaemon('get-project', { workspacePath }, { dataDir, fetchImpl, timeoutMs: 3000 });
+    const daemonRes = await callDaemon(
+      'get-project',
+      { workspacePath: primary, workspacePaths: wsList },
+      { dataDir, fetchImpl, timeoutMs: 3000 },
+    );
     if (daemonRes.available && daemonRes.data?.ok !== false && daemonRes.data?.view) {
       return daemonRes.data.view;
     }
-    const project = getStore(dataDir).getProject(workspacePath);
-    return buildOfflineView(project, workspacePath, getUiPrefsStore(dataDir));
+    const store = getStore(dataDir);
+    const prefs = getUiPrefsStore(dataDir);
+    if (wsList.length >= 2) {
+      return buildOfflineMultiRootView(wsList, store, prefs);
+    }
+    const project = store.getProject(primary);
+    return buildOfflineView(project, primary, prefs);
   };
 
-  const triggerItem = async (workspacePath, itemId, action, dataDir) => {
+  const triggerItem = async (wsList, itemId, action, dataDir) => {
+    const primary = wsList[0] || '';
     if (typeof deps.triggerItem === 'function') {
-      return deps.triggerItem({ workspacePath, itemId, action, dataDir });
+      return deps.triggerItem({ workspacePath: primary, workspacePaths: wsList, itemId, action, dataDir });
     }
     const timeoutMs = action === 'build' ? 120_000 : 40_000;
     const daemonRes = await callDaemon(
       'trigger-item',
-      { workspacePath, itemId, action },
+      { workspacePath: primary, workspacePaths: wsList, itemId, action },
       { dataDir, fetchImpl, timeoutMs },
     );
     if (daemonRes.available) {
@@ -557,19 +574,28 @@ export function createSlotProviderHandler(deps = {}) {
 
     const store = getStore(dataDir);
     const pm = getProcessManager(store, dataDir, getUiPrefsStore(dataDir));
+    let targetWs = primary;
+    let targetItemId = itemId;
+    if (wsList.length >= 2 && typeof pm.resolveMultiRootTarget === 'function') {
+      const resolved = pm.resolveMultiRootTarget(wsList, itemId);
+      if (resolved) {
+        targetWs = resolved.rootPath;
+        targetItemId = resolved.rawItemId;
+      }
+    }
     let result;
     if (action === 'build') {
-      result = await pm.runDelivery(workspacePath, itemId);
+      result = await pm.runDelivery(targetWs, targetItemId);
       await pm.dispose?.().catch(() => {});
     } else if (action === 'stop') {
-      result = await pm.stopService(workspacePath, itemId);
+      result = await pm.stopService(targetWs, targetItemId);
       await pm.dispose?.().catch(() => {});
     } else if (action === 'release_and_start') {
-      result = await pm.startService(workspacePath, itemId, { forceReleasePort: true });
+      result = await pm.startService(targetWs, targetItemId, { forceReleasePort: true });
     } else if (action === 'restart') {
-      result = await pm.restartService(workspacePath, itemId);
+      result = await pm.restartService(targetWs, targetItemId);
     } else {
-      result = await pm.startService(workspacePath, itemId);
+      result = await pm.startService(targetWs, targetItemId);
     }
     return { ok: result?.ok !== false, result, error: result?.errorSummary || result?.error };
   };
@@ -586,18 +612,22 @@ export function createSlotProviderHandler(deps = {}) {
         if (slot !== 'overview') {
           return { id, ok: true, hidden: true };
         }
-        const workspacePath = resolvePrimaryWorkspace(req);
-        if (!workspacePath) {
+        const wsList = resolveWorkspacePaths(req);
+        if (wsList.length === 0) {
           return { id, ok: true, hidden: true };
         }
 
-        const view = await loadProjectView(workspacePath, dataDir);
+        const view = await loadProjectView(wsList, dataDir);
         const { badge, badgeTone } = summarizeBadge(view, isZh);
         const uiPrefs = view?.uiPrefs || {};
         const ptFilter = uiPrefs.ptFilter === 'service' || uiPrefs.ptFilter === 'delivery' ? uiPrefs.ptFilter : null;
         const headerActions = buildHeaderActions(isZh, { registered: Boolean(view?.registered), ptFilter });
 
         if (!view?.registered) {
+          const repoCount = Array.isArray(view?.repos) ? view.repos.length : 0;
+          const emptyTitle = repoCount > 1
+            ? (isZh ? `检测到 ${repoCount} 个仓库未注册` : `${repoCount} repos unregistered`)
+            : (isZh ? '暂未注册运行项' : 'No registered items');
           return {
             id,
             ok: true,
@@ -610,7 +640,7 @@ export function createSlotProviderHandler(deps = {}) {
             rows: [
               {
                 id: 'ai-register',
-                title: isZh ? '暂未注册运行项' : 'No registered items',
+                title: emptyTitle,
                 icon: 'sparkles',
                 iconTone: 'info',
                 titleActionId: 'ai-register',
@@ -627,7 +657,7 @@ export function createSlotProviderHandler(deps = {}) {
                 ],
               },
             ],
-            emptyText: isZh ? '暂未注册运行项' : 'No registered items',
+            emptyText: emptyTitle,
           };
         }
 
@@ -663,6 +693,28 @@ export function createSlotProviderHandler(deps = {}) {
               actions: [],
             });
           }
+          const unregRepos = repos.filter((r) => r.unregistered);
+          if (unregRepos.length > 0) {
+            const unregNames = unregRepos.map((r) => r.name || r.id).join(', ');
+            rows.push({
+              id: 'unregistered-repos',
+              title: isZh ? `+${unregRepos.length} 仓未注册` : `+${unregRepos.length} unregistered`,
+              icon: 'sparkles',
+              iconTone: 'info',
+              titleActionId: 'ai-register',
+              tooltip: unregNames,
+              badges: [],
+              actions: [
+                {
+                  id: 'ai-register',
+                  label: isZh ? 'AI 注册' : 'AI Register',
+                  icon: 'sparkles',
+                  tone: 'active',
+                  tooltip: isZh ? 'AI 注册全部仓库' : 'AI Register all repos',
+                },
+              ],
+            });
+          }
         }
 
         return {
@@ -681,7 +733,8 @@ export function createSlotProviderHandler(deps = {}) {
 
       if (op === 'action') {
         const actionId = typeof req.actionId === 'string' ? req.actionId.trim() : '';
-        const workspacePath = resolvePrimaryWorkspace(req);
+        const wsList = resolveWorkspacePaths(req);
+        const workspacePath = wsList[0] || '';
 
         if (actionId === 'open-panel') {
           return {
@@ -702,7 +755,7 @@ export function createSlotProviderHandler(deps = {}) {
         }
 
         if (actionId === 'filter:service' || actionId === 'filter:delivery') {
-          if (!workspacePath) {
+          if (wsList.length === 0) {
             return {
               id,
               ok: false,
@@ -711,7 +764,7 @@ export function createSlotProviderHandler(deps = {}) {
             };
           }
           const target = actionId === 'filter:service' ? 'service' : 'delivery';
-          const view = await loadProjectView(workspacePath, dataDir);
+          const view = await loadProjectView(wsList, dataDir);
           const currentFilter = view?.uiPrefs?.ptFilter === 'service' || view?.uiPrefs?.ptFilter === 'delivery'
             ? view.uiPrefs.ptFilter
             : null;
@@ -719,7 +772,7 @@ export function createSlotProviderHandler(deps = {}) {
           const patch = { ptFilter: nextFilter };
           const daemonRes = await callDaemon(
             'set-view',
-            { workspacePath, patch },
+            { workspacePath, workspacePaths: wsList, patch },
             { dataDir, fetchImpl, timeoutMs: 3000 },
           );
           if (daemonRes.available) {
@@ -734,14 +787,25 @@ export function createSlotProviderHandler(deps = {}) {
             return { id, ok: true, refresh: true };
           }
           const store = getStore(dataDir);
-          const project = store.getProject(workspacePath);
-          getUiPrefsStore(dataDir).updatePrefs(workspacePath, patch, project);
+          const prefs = getUiPrefsStore(dataDir);
+          if (wsList.length >= 2) {
+            prefs.updatePrefsByProjectId(computeMultiRootProjectId(wsList), patch, view);
+          } else {
+            const project = store.getProject(workspacePath);
+            prefs.updatePrefs(workspacePath, patch, project);
+          }
           return { id, ok: true, refresh: true };
         }
 
         if (actionId === 'ai-register') {
           if (typeof deps.onAiRegister === 'function') {
-            const res = await deps.onAiRegister({ workspacePath, dataDir, isZh, conversationId: req.conversationId });
+            const res = await deps.onAiRegister({
+              workspacePath,
+              workspacePaths: wsList,
+              dataDir,
+              isZh,
+              conversationId: req.conversationId,
+            });
             return {
               id,
               ok: res?.ok !== false,
@@ -750,11 +814,12 @@ export function createSlotProviderHandler(deps = {}) {
               refresh: true,
             };
           }
-          if (workspacePath) {
+          if (wsList.length > 0) {
             const daemonRes = await callDaemon(
               'ai-handoff',
               {
                 workspacePath,
+                workspacePaths: wsList,
                 mode: 'register',
                 conversationId: typeof req.conversationId === 'string' ? req.conversationId.trim() : '',
               },
@@ -780,7 +845,7 @@ export function createSlotProviderHandler(deps = {}) {
           };
         }
 
-        if (!workspacePath) {
+        if (wsList.length === 0) {
           return {
             id,
             ok: false,
@@ -801,7 +866,7 @@ export function createSlotProviderHandler(deps = {}) {
             };
           }
           const triggerAction = verb === 'takeover' ? 'release_and_start' : verb;
-          const res = await triggerItem(workspacePath, itemId, triggerAction, dataDir);
+          const res = await triggerItem(wsList, itemId, triggerAction, dataDir);
           const ok = res?.ok !== false;
           const labels = {
             start: isZh ? '启动' : 'Start',
@@ -819,7 +884,7 @@ export function createSlotProviderHandler(deps = {}) {
         }
 
         if (verb === 'open-url') {
-          const view = await loadProjectView(workspacePath, dataDir);
+          const view = await loadProjectView(wsList, dataDir);
           const svc = findService(view, itemId);
           const url = svc?.activeUrl || '';
           if (!url || !isHttpUrl(url)) {
@@ -848,7 +913,7 @@ export function createSlotProviderHandler(deps = {}) {
         }
 
         if (verb === 'reveal') {
-          const view = await loadProjectView(workspacePath, dataDir);
+          const view = await loadProjectView(wsList, dataDir);
           const del = findDelivery(view, itemId);
           const artifactPath = del?.artifact?.path || '';
           if (!artifactPath) {
@@ -877,12 +942,13 @@ export function createSlotProviderHandler(deps = {}) {
         }
 
         if (verb === 'ai-fix') {
-          const view = await loadProjectView(workspacePath, dataDir);
+          const view = await loadProjectView(wsList, dataDir);
           const isDelivery = Boolean(findDelivery(view, itemId));
           const daemonRes = await callDaemon(
             'ai-handoff',
             {
               workspacePath,
+              workspacePaths: wsList,
               mode: 'fix',
               kind: isDelivery ? 'delivery' : 'service',
               itemId,

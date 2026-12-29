@@ -100,10 +100,10 @@ export function createUiPrefsStore({ dataDir = resolveDataDir() } = {}) {
     return resolveUiPrefsPath(dataDir, computeProjectId(normalized));
   }
 
-  function getPrefs(workspacePath, project = null) {
+  function getPrefsByProjectId(projectId, project = null) {
     const defaults = deriveDefaults(project);
-    const filePath = getPrefsPath(workspacePath);
-    if (!filePath) return defaults;
+    if (!projectId || typeof projectId !== 'string') return defaults;
+    const filePath = resolveUiPrefsPath(dataDir, projectId);
 
     const saved = readJsonFile(filePath, null);
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
@@ -129,14 +129,19 @@ export function createUiPrefsStore({ dataDir = resolveDataDir() } = {}) {
     };
   }
 
-  function updatePrefs(workspacePath, patch = {}, project = null) {
-    const normalized = normalizeWorkspacePath(workspacePath);
-    if (!normalized) {
-      throw new Error('workspacePath is required');
+  function getPrefs(workspacePath, project = null) {
+    const filePath = getPrefsPath(workspacePath);
+    if (!filePath) return deriveDefaults(project);
+    return getPrefsByProjectId(computeProjectId(workspacePath), project);
+  }
+
+  function updatePrefsByProjectId(projectId, patch = {}, project = null) {
+    if (!projectId || typeof projectId !== 'string') {
+      throw new Error('projectId is required');
     }
-    const filePath = resolveUiPrefsPath(dataDir, computeProjectId(normalized));
+    const filePath = resolveUiPrefsPath(dataDir, projectId);
     const safePatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
-    const current = safePatch.reset === true ? deriveDefaults(project) : getPrefs(normalized, project);
+    const current = safePatch.reset === true ? deriveDefaults(project) : getPrefsByProjectId(projectId, project);
 
     let collapsedRepos = [...current.collapsedRepos];
     let hiddenRepos = [...current.hiddenRepos];
@@ -215,9 +220,19 @@ export function createUiPrefsStore({ dataDir = resolveDataDir() } = {}) {
     return next;
   }
 
+  function updatePrefs(workspacePath, patch = {}, project = null) {
+    const normalized = normalizeWorkspacePath(workspacePath);
+    if (!normalized) {
+      throw new Error('workspacePath is required');
+    }
+    return updatePrefsByProjectId(computeProjectId(normalized), patch, project);
+  }
+
   return {
     dataDir,
     getPrefs,
     updatePrefs,
+    getPrefsByProjectId,
+    updatePrefsByProjectId,
   };
 }

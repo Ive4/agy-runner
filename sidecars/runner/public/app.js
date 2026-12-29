@@ -44,6 +44,7 @@ if (!hasSidecarHost) {
 
 const state = {
   workspacePath: '',
+  workspacePaths: [],
   version: 0,
   view: null,
   demo: initialDemoParam,
@@ -285,6 +286,10 @@ function getRepoDeliveries(view, repoId, includeHiddenItems = false) {
 }
 
 function computeRepoStatus(view, repoId) {
+  const repoObj = Array.isArray(view?.repos) ? view.repos.find((r) => r.id === repoId) : null;
+  if (repoObj?.unregistered) {
+    return { status: 'stopped', label: '未注册', runningCount: 0, errorCount: 0, conflictCount: 0, totalServices: 0 };
+  }
   const services = getRepoServices(view, repoId);
   const deliveries = getRepoDeliveries(view, repoId);
   const errorCount = services.filter((s) => s.status === 'error').length
@@ -323,6 +328,9 @@ async function apiFetch(route, payload = {}, signal = undefined) {
   }
   if (!body.workspacePath && state.workspacePath) {
     body.workspacePath = state.workspacePath;
+  }
+  if (!body.workspacePaths && Array.isArray(state.workspacePaths) && state.workspacePaths.length > 0) {
+    body.workspacePaths = state.workspacePaths;
   }
   const response = await fetcher(route, {
     method: 'POST',
@@ -526,7 +534,7 @@ async function handleGlobalAction(action, targetWorkspacePath = undefined, servi
   });
 }
 
-async function handleAiHandoff(mode, kind = undefined, itemId = undefined) {
+async function handleAiHandoff(mode, kind = undefined, itemId = undefined, targetWorkspacePath = undefined) {
   if (mode === 'register') {
     state.registering = true;
     render();
@@ -535,7 +543,11 @@ async function handleAiHandoff(mode, kind = undefined, itemId = undefined) {
     const conversationId = typeof window.sidecar?.conversationId === 'string'
       ? window.sidecar.conversationId.trim()
       : '';
-    const data = await apiFetch('/api/ai/handoff', { mode, kind, itemId, conversationId });
+    const payload = { mode, kind, itemId, conversationId };
+    if (targetWorkspacePath) {
+      payload.targetWorkspacePath = targetWorkspacePath;
+    }
+    const data = await apiFetch('/api/ai/handoff', payload);
     if (!data.ok) {
       showToast(data.error || '请求失败', true);
       return;
@@ -1488,11 +1500,25 @@ function renderRepoGroup(view, repo) {
       ...deliveries.map((d) => renderDeliveryRow(d, false)),
     ];
     if (rows.length === 0) {
-      rows.push(
-        h('div', { className: 'item-row' }, [
-          h('span', { className: 'item-meta', text: '全部细项已隐藏' }),
-        ]),
-      );
+      if (repo.unregistered) {
+        rows.push(
+          h('div', { className: 'item-row' }, [
+            h('span', { className: 'item-meta', text: '暂未注册' }),
+            h('button', {
+              type: 'button',
+              className: 'btn btn-ghost',
+              disabled: state.registering,
+              onClick: stopProp(() => handleAiHandoff('register', undefined, undefined, repo.workspacePath)),
+            }, [createIcon('sparkles'), state.registering ? '识别中…' : 'AI 注册']),
+          ]),
+        );
+      } else {
+        rows.push(
+          h('div', { className: 'item-row' }, [
+            h('span', { className: 'item-meta', text: '全部细项已隐藏' }),
+          ]),
+        );
+      }
     }
     body = h('div', { className: 'repo-body' }, rows);
   }
@@ -1502,9 +1528,13 @@ function renderRepoGroup(view, repo) {
 
 function renderContent(view) {
   if (!view || !view.registered) {
+    const repoCount = Array.isArray(view?.repos) ? view.repos.length : 0;
+    const emptyText = repoCount > 1
+      ? `已检测到 ${repoCount} 个仓库，暂未注册运行项`
+      : '暂未注册运行项';
     el.content.replaceChildren(
       h('div', { className: 'empty-state' }, [
-        h('p', { className: 'empty-title', text: '暂未注册运行项' }),
+        h('p', { className: 'empty-title', text: emptyText }),
         h('button', {
           type: 'button',
           className: 'btn btn-primary',
@@ -2096,12 +2126,31 @@ window.addEventListener('beforeunload', () => {
   stopPolling();
 });
 
+function normalizeUriList(uris) {
+  if (!Array.isArray(uris)) {
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const uri of uris) {
+    const p = normalizeUriToPath(uri);
+    if (!p) continue;
+    const key = /^[A-Za-z]:/.test(p) ? p.toLowerCase() : p;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
+}
+
 async function bootstrap() {
   if (window.sidecar?.getWorkspaceUris) {
     try {
       const uris = await window.sidecar.getWorkspaceUris();
-      if (Array.isArray(uris) && uris.length > 0) {
-        state.workspacePath = normalizeUriToPath(uris[0]);
+      const nextList = normalizeUriList(uris);
+      if (nextList.length > 0) {
+        state.workspacePaths = nextList;
+        state.workspacePath = nextList[0];
       }
     } catch {
       // ignore initial workspace lookup error
@@ -2110,11 +2159,12 @@ async function bootstrap() {
 
   if (window.sidecar?.onWorkspaceChange) {
     window.sidecar.onWorkspaceChange((uris) => {
-      const nextPath = Array.isArray(uris) && uris.length > 0
-        ? normalizeUriToPath(uris[0])
-        : '';
-      if (nextPath !== state.workspacePath) {
-        state.workspacePath = nextPath;
+      const nextList = normalizeUriList(uris);
+      const prevKey = state.workspacePaths.join('\n');
+      const nextKey = nextList.join('\n');
+      if (nextKey !== prevKey) {
+        state.workspacePaths = nextList;
+        state.workspacePath = nextList[0] || '';
         stopPolling();
         void loadState().finally(() => startPollingLoop());
       }

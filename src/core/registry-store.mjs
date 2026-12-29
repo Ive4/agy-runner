@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   computeProjectId,
+  discoverChildGitRepos,
   isPathEqual,
   normalizeWorkspacePath,
   readJsonFile,
@@ -172,11 +173,13 @@ function discoverMultiRepoProject(workspacePath, projectId, gitInfo) {
   }
 
   const repos = [];
+  const configuredIds = new Set();
   const services = [];
   const deliveries = [];
   let latestUpdatedAt = '';
 
   for (const { subDir, portable, childGit } of children) {
+    configuredIds.add(subDir);
     if (portable.updatedAt && String(portable.updatedAt) > latestUpdatedAt) {
       latestUpdatedAt = String(portable.updatedAt);
     }
@@ -184,6 +187,7 @@ function discoverMultiRepoProject(workspacePath, projectId, gitInfo) {
       id: subDir,
       name: portable.displayName || subDir,
       path: subDir,
+      workspacePath: normalizeWorkspacePath(path.join(workspacePath, subDir)),
       branch: childGit.branch,
       isWorktree: childGit.isWorktree,
     });
@@ -222,6 +226,23 @@ function discoverMultiRepoProject(workspacePath, projectId, gitInfo) {
         cwd: joinChildCwd(subDir, del.cwd),
       });
     }
+  }
+
+  if (!hasRootGit) {
+    const childGitRepos = discoverChildGitRepos(workspacePath);
+    for (const gitRepo of childGitRepos) {
+      if (configuredIds.has(gitRepo.id)) continue;
+      repos.push({
+        id: gitRepo.id,
+        name: gitRepo.name,
+        path: gitRepo.path,
+        workspacePath: gitRepo.workspacePath,
+        branch: gitRepo.branch,
+        isWorktree: gitRepo.isWorktree,
+        unregistered: true,
+      });
+    }
+    repos.sort((a, b) => a.id.localeCompare(b.id));
   }
 
   return {

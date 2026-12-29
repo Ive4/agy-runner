@@ -131,9 +131,39 @@ export function normalizeWorkspacePath(uriOrPath) {
   return canonicalizePath(resolved);
 }
 
+export function normalizeWorkspacePaths(rawPaths, fallbackPath = '') {
+  const result = [];
+  const addUnique = (candidate) => {
+    const norm = normalizeWorkspacePath(candidate);
+    if (!norm) return;
+    if (!result.some((existing) => isPathEqual(existing, norm))) {
+      result.push(norm);
+    }
+  };
+  if (typeof fallbackPath === 'string' && fallbackPath.trim()) {
+    addUnique(fallbackPath);
+  }
+  if (Array.isArray(rawPaths)) {
+    for (const entry of rawPaths) {
+      if (typeof entry === 'string' && entry.trim()) {
+        addUnique(entry);
+      }
+    }
+  }
+  return result;
+}
+
 export function computeProjectId(workspacePath) {
   const normalized = normalizeWorkspacePath(workspacePath);
   return crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 12);
+}
+
+export function computeMultiRootProjectId(workspacePaths) {
+  const normalizedList = normalizeWorkspacePaths(workspacePaths);
+  const keys = normalizedList
+    .map((p) => (process.platform === 'win32' ? p.toLowerCase() : p))
+    .sort((a, b) => a.localeCompare(b));
+  return crypto.createHash('sha1').update(`multi-root:\n${keys.join('\n')}`).digest('hex').slice(0, 12);
 }
 
 function parseGitHead(gitDir) {
@@ -239,6 +269,41 @@ export function resolveGitInfo(workspacePath) {
 
 export function resolveGitCommonDir(workspacePath) {
   return resolveGitInfo(workspacePath).gitCommonDir;
+}
+
+export function discoverChildGitRepos(workspacePath) {
+  const normalized = normalizeWorkspacePath(workspacePath);
+  if (!normalized) return [];
+  let entries;
+  try {
+    entries = fs.readdirSync(normalized, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const repos = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const name = entry.name;
+    if (!name || name.startsWith('.') || name === 'node_modules' || name === '.git') continue;
+    const childRoot = path.join(normalized, name);
+    try {
+      if (!fs.statSync(childRoot).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    if (!fs.existsSync(path.join(childRoot, '.git'))) continue;
+    const gitInfo = resolveGitInfo(childRoot);
+    repos.push({
+      id: name,
+      name,
+      path: name,
+      workspacePath: normalizeWorkspacePath(childRoot),
+      branch: gitInfo.branch,
+      isWorktree: gitInfo.isWorktree,
+    });
+  }
+  repos.sort((a, b) => a.id.localeCompare(b.id));
+  return repos;
 }
 
 export function readJsonFile(filePath, fallback = null) {

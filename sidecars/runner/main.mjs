@@ -13,8 +13,11 @@ import {
   dispatchAiTask,
 } from '../../src/core/ai-handoff.mjs';
 import {
+  computeMultiRootProjectId,
+  discoverChildGitRepos,
   isPathEqual,
   normalizeWorkspacePath,
+  normalizeWorkspacePaths,
   resolveDaemonInfoPath,
   resolveDataDir,
   writeJsonAtomic,
@@ -459,33 +462,137 @@ function createRunnerRuntime(options = {}) {
     return defaultWorkspacePath;
   }
 
-  async function getProjectViewSafe(workspacePath) {
-    if (!workspacePath) {
-      return buildEmptyProjectView('');
+  function resolveWsList(body) {
+    const list = normalizeWorkspacePaths(body?.workspacePaths, body?.workspacePath);
+    if (list.length > 0) {
+      return list;
     }
-    return processManager.getProjectView(workspacePath);
+    return defaultWorkspacePath ? [defaultWorkspacePath] : [];
   }
 
-  async function runAiHandoff({ workspacePath, mode, kind = 'service', itemId, conversationId }) {
-    const project = registryStore.getProject(workspacePath);
-    const displayName = project?.displayName ?? path.basename(workspacePath);
+  async function getProjectViewSafe(wsListOrPath) {
+    const list = Array.isArray(wsListOrPath)
+      ? normalizeWorkspacePaths(wsListOrPath)
+      : (wsListOrPath ? [normalizeWorkspacePath(wsListOrPath)] : []);
+    if (list.length === 0) {
+      return buildEmptyProjectView('');
+    }
+    if (list.length >= 2) {
+      return processManager.getMultiRootProjectView(list);
+    }
+    return processManager.getProjectView(list[0]);
+  }
+
+  function buildAnnotatedChildGitRepos(rootWs, rootProject) {
+    const childGit = discoverChildGitRepos(rootWs);
+    if (childGit.length === 0) return [];
+    const rootRepoIds = new Set((rootProject?.repos || []).map((r) => r.id));
+    return childGit.map((repo) => ({
+      ...repo,
+      registered: Boolean(
+        registryStore.getProject(repo.workspacePath)
+        || (rootProject?.configSource === 'workspace' && rootRepoIds.has(repo.id)),
+      ),
+    }));
+  }
+
+  async function runAiHandoff({
+    workspacePath,
+    workspacePaths,
+    targetWorkspacePath,
+    mode,
+    kind = 'service',
+    itemId,
+    repoId,
+    conversationId,
+  }) {
+    const wsList = normalizeWorkspacePaths(workspacePaths, workspacePath);
+    const primaryWs = wsList[0] || '';
+    const focusedTarget = targetWorkspacePath ? normalizeWorkspacePath(targetWorkspacePath) : '';
+    const isMultiRoot = !focusedTarget && wsList.length >= 2;
+
     let prompt;
     let title;
 
     if (mode === 'register') {
-      prompt = buildRegisterPrompt({ workspacePath, displayName });
-      title = `AI 注册 · ${displayName}`;
+      if (isMultiRoot) {
+        const { entries } = processManager.buildMultiRootEntries(wsList);
+        const hostProjectName = typeof process.env.ANTIGRAVITY_PROJECT_NAME === 'string'
+          ? process.env.ANTIGRAVITY_PROJECT_NAME.trim()
+          : '';
+        const displayName = hostProjectName || `${entries[0].name} +${entries.length - 1}`;
+        prompt = buildRegisterPrompt({
+          workspacePath: primaryWs,
+          workspacePaths: wsList,
+          displayName,
+          rootEntries: entries,
+        });
+        title = `AI 注册 · ${displayName}`;
+      } else {
+        const targetWs = focusedTarget || primaryWs;
+        const project = registryStore.getProject(targetWs);
+        const displayName = project?.displayName ?? path.basename(targetWs);
+        const discoveredGitRepos = buildAnnotatedChildGitRepos(targetWs, project);
+        prompt = buildRegisterPrompt({
+          workspacePath: targetWs,
+          displayName,
+          discoveredGitRepos: discoveredGitRepos.length >= 2 ? discoveredGitRepos : undefined,
+        });
+        title = `AI 注册 · ${displayName}`;
+      }
     } else if (mode === 'sync') {
-      prompt = buildSyncPrompt({ workspacePath, displayName, currentProject: project });
-      title = `AI 同步 · ${displayName}`;
+      if (isMultiRoot) {
+        const { entries } = processManager.buildMultiRootEntries(wsList);
+        const currentView = await processManager.getMultiRootProjectView(wsList);
+        const displayName = currentView.displayName || `${entries[0].name} +${entries.length - 1}`;
+        prompt = buildSyncPrompt({
+          workspacePath: primaryWs,
+          workspacePaths: wsList,
+          displayName,
+          currentProject: currentView,
+          rootEntries: entries,
+        });
+        title = `AI 同步 · ${displayName}`;
+      } else {
+        const targetWs = focusedTarget || primaryWs;
+        const project = registryStore.getProject(targetWs);
+        const displayName = project?.displayName ?? path.basename(targetWs);
+        const discoveredGitRepos = buildAnnotatedChildGitRepos(targetWs, project);
+        prompt = buildSyncPrompt({
+          workspacePath: targetWs,
+          displayName,
+          currentProject: project,
+          discoveredGitRepos: discoveredGitRepos.length >= 2 ? discoveredGitRepos : undefined,
+        });
+        title = `AI 同步 · ${displayName}`;
+      }
     } else if (mode === 'fix') {
-      const normalizedKind = kind === 'delivery' ? 'delivery' : 'service';
-      const list = normalizedKind === 'delivery' ? (project?.deliveries ?? []) : (project?.services ?? []);
-      const item = list.find((entry) => entry.id === itemId) ?? { id: itemId, name: itemId };
-      const runtimeState = processManager.getRuntimeSnapshot(workspacePath, itemId);
-      const tailOutput = processManager.getTailOutput(workspacePath, itemId);
-      prompt = buildFixPrompt({ workspacePath, kind: normalizedKind, item, runtimeState, tailOutput });
-      title = `AI 修复 · ${item?.name ?? itemId}`;
+      if (isMultiRoot) {
+        const target = processManager.resolveMultiRootTarget(wsList, itemId, repoId);
+        if (target) {
+          const runtimeState = processManager.getRuntimeSnapshot(target.rootPath, target.rawItemId);
+          const tailOutput = processManager.getTailOutput(target.rootPath, target.rawItemId);
+          prompt = buildFixPrompt({
+            workspacePath: target.rootPath,
+            kind: target.kind,
+            item: target.item,
+            runtimeState,
+            tailOutput,
+          });
+          title = `AI 修复 · ${target.item?.name ?? target.rawItemId}`;
+        }
+      }
+      if (!prompt) {
+        const targetWs = focusedTarget || primaryWs;
+        const project = registryStore.getProject(targetWs);
+        const normalizedKind = kind === 'delivery' ? 'delivery' : 'service';
+        const list = normalizedKind === 'delivery' ? (project?.deliveries ?? []) : (project?.services ?? []);
+        const item = list.find((entry) => entry.id === itemId) ?? { id: itemId, name: itemId };
+        const runtimeState = processManager.getRuntimeSnapshot(targetWs, itemId);
+        const tailOutput = processManager.getTailOutput(targetWs, itemId);
+        prompt = buildFixPrompt({ workspacePath: targetWs, kind: normalizedKind, item, runtimeState, tailOutput });
+        title = `AI 修复 · ${item?.name ?? itemId}`;
+      }
     } else {
       return { statusCode: 400, body: { ok: false, error: `Unsupported handoff mode: ${mode}` } };
     }
@@ -520,11 +627,11 @@ function createRunnerRuntime(options = {}) {
         return { statusCode: 200, body: { ok: true, pid: process.pid } };
 
       case '/internal/get-project': {
-        const workspacePath = resolveWs(body?.workspacePath);
-        if (!workspacePath) {
+        const wsList = resolveWsList(body);
+        if (wsList.length === 0) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
         }
-        const view = await processManager.getProjectView(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return { statusCode: 200, body: { ok: true, view } };
       }
 
@@ -575,65 +682,84 @@ function createRunnerRuntime(options = {}) {
       }
 
       case '/internal/trigger-item': {
-        const workspacePath = resolveWs(body?.workspacePath);
+        const wsList = resolveWsList(body);
         const itemId = body?.itemId;
         const action = body?.action;
-        if (!workspacePath || !itemId || !action) {
+        if (wsList.length === 0 || !itemId || !action) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath, itemId, and action are required' } };
+        }
+        let targetWs = wsList[0];
+        let targetItemId = itemId;
+        if (wsList.length >= 2) {
+          const resolved = processManager.resolveMultiRootTarget(wsList, itemId, body?.repoId);
+          if (!resolved) {
+            return { statusCode: 404, body: { ok: false, error: `Item not found: ${itemId}` } };
+          }
+          targetWs = resolved.rootPath;
+          targetItemId = resolved.rawItemId;
         }
         let result;
         if (action === 'start') {
-          result = await processManager.startService(workspacePath, itemId);
+          result = await processManager.startService(targetWs, targetItemId);
         } else if (action === 'release_and_start') {
-          result = await processManager.startService(workspacePath, itemId, { forceReleasePort: true });
+          result = await processManager.startService(targetWs, targetItemId, { forceReleasePort: true });
         } else if (action === 'stop') {
-          result = await processManager.stopService(workspacePath, itemId);
+          result = await processManager.stopService(targetWs, targetItemId);
         } else if (action === 'restart') {
-          result = await processManager.restartService(workspacePath, itemId);
+          result = await processManager.restartService(targetWs, targetItemId);
         } else if (action === 'build') {
-          result = await processManager.runDelivery(workspacePath, itemId);
+          result = await processManager.runDelivery(targetWs, targetItemId);
         } else {
           return { statusCode: 400, body: { ok: false, error: `Unsupported action: ${action}` } };
         }
         if (result && (result.status === 'error' || result.status === 'conflict') && typeof processManager.getTailLines === 'function') {
-          const tailOutput = processManager.getTailLines(workspacePath, itemId, 30);
+          const tailOutput = processManager.getTailLines(targetWs, targetItemId, 30);
           result = { ...result, tailOutput };
         }
         bumpVersion();
-        const view = await processManager.getProjectView(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return { statusCode: 200, body: { ok: true, result, view } };
       }
 
       case '/internal/control-scope': {
-        const workspacePath = resolveWs(body?.workspacePath);
+        const wsList = resolveWsList(body);
         const action = body?.action;
-        if (!workspacePath || !action) {
+        if (wsList.length === 0 || !action) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath and action are required' } };
         }
         if (!VALID_SCOPE_ACTIONS.has(action)) {
           return { statusCode: 400, body: { ok: false, error: `Unsupported action: ${action}` } };
         }
-        const result = await processManager.controlScope(workspacePath, {
+        const scopeOpts = {
           action,
           repoIds: extractRepoIds(body),
           respectAutoStart: body?.respectAutoStart === undefined ? true : Boolean(body.respectAutoStart),
           forceReleasePort: Boolean(body?.forceReleasePort),
-        });
+        };
+        const result = wsList.length >= 2
+          ? await processManager.controlMultiRootScope(wsList, scopeOpts)
+          : await processManager.controlScope(wsList[0], scopeOpts);
         bumpVersion();
-        const view = await processManager.getProjectView(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return { statusCode: 200, body: { ok: true, result, view } };
       }
 
       case '/internal/set-view': {
-        const workspacePath = resolveWs(body?.workspacePath);
-        if (!workspacePath) {
+        const wsList = resolveWsList(body);
+        if (wsList.length === 0) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
         }
         const patch = extractUiPrefsPatch(body);
-        const project = registryStore.getProject(workspacePath);
-        const uiPrefs = uiPrefsStore.updatePrefs(workspacePath, patch, project);
+        let uiPrefs;
+        if (wsList.length >= 2) {
+          const multiView = await processManager.getMultiRootProjectView(wsList);
+          uiPrefs = uiPrefsStore.updatePrefsByProjectId(computeMultiRootProjectId(wsList), patch, multiView);
+        } else {
+          const project = registryStore.getProject(wsList[0]);
+          uiPrefs = uiPrefsStore.updatePrefs(wsList[0], patch, project);
+        }
         bumpVersion();
-        const view = await processManager.getProjectView(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return { statusCode: 200, body: { ok: true, uiPrefs, view } };
       }
 
@@ -644,15 +770,18 @@ function createRunnerRuntime(options = {}) {
       }
 
       case '/internal/ai-handoff': {
-        const workspacePath = resolveWs(body?.workspacePath);
-        if (!workspacePath) {
+        const wsList = resolveWsList(body);
+        if (wsList.length === 0) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
         }
         return runAiHandoff({
-          workspacePath,
+          workspacePath: wsList[0],
+          workspacePaths: wsList,
+          targetWorkspacePath: body?.targetWorkspacePath,
           mode: body?.mode,
           kind: body?.kind,
           itemId: body?.itemId,
+          repoId: body?.repoId,
           conversationId: body?.conversationId,
         });
       }
@@ -828,8 +957,8 @@ function createRunnerRuntime(options = {}) {
             },
           };
         }
-        const workspacePath = resolveWs(body?.workspacePath);
-        const view = await getProjectViewSafe(workspacePath);
+        const wsList = resolveWsList(body);
+        const view = await getProjectViewSafe(wsList);
         return {
           statusCode: 200,
           body: { ok: true, version, demo: false, view },
@@ -855,8 +984,8 @@ function createRunnerRuntime(options = {}) {
             },
           };
         }
-        const workspacePath = resolveWs(body?.workspacePath);
-        const view = await getProjectViewSafe(workspacePath);
+        const wsList = resolveWsList(body);
+        const view = await getProjectViewSafe(wsList);
         return {
           statusCode: 200,
           body: {
@@ -900,35 +1029,53 @@ function createRunnerRuntime(options = {}) {
           };
         }
 
-        const workspacePath = resolveWs(body?.workspacePath);
-        if (!workspacePath) {
+        const wsList = resolveWsList(body);
+        if (wsList.length === 0) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
         }
+        const isMultiRoot = wsList.length >= 2;
         let result;
         if (mappedScopeAction) {
-          result = await processManager.controlScope(workspacePath, {
+          const scopeOpts = {
             action: mappedScopeAction,
             repoIds,
             respectAutoStart: body?.respectAutoStart === undefined ? true : Boolean(body.respectAutoStart),
             forceReleasePort: Boolean(body?.forceReleasePort),
-          });
-        } else if (action === 'start') {
-          result = await processManager.startService(workspacePath, itemId);
-        } else if (action === 'release_and_start') {
-          result = await processManager.startService(workspacePath, itemId, { forceReleasePort: true });
-        } else if (action === 'stop') {
-          result = await processManager.stopService(workspacePath, itemId);
-        } else if (action === 'restart') {
-          result = await processManager.restartService(workspacePath, itemId);
-        } else if (action === 'start_all') {
-          result = await processManager.startAllServices(workspacePath);
-        } else if (action === 'stop_all') {
-          result = await processManager.stopAllServices(workspacePath);
+          };
+          result = isMultiRoot
+            ? await processManager.controlMultiRootScope(wsList, scopeOpts)
+            : await processManager.controlScope(wsList[0], scopeOpts);
+        } else if (action === 'start_all' || action === 'stop_all') {
+          result = isMultiRoot
+            ? await processManager.controlMultiRootScope(wsList, { action })
+            : (action === 'start_all'
+              ? await processManager.startAllServices(wsList[0])
+              : await processManager.stopAllServices(wsList[0]));
+        } else if (action === 'start' || action === 'release_and_start' || action === 'stop' || action === 'restart') {
+          let targetWs = wsList[0];
+          let targetItemId = itemId;
+          if (isMultiRoot) {
+            const resolved = processManager.resolveMultiRootTarget(wsList, itemId, body?.repoId);
+            if (!resolved) {
+              return { statusCode: 404, body: { ok: false, error: `Service not found: ${itemId}` } };
+            }
+            targetWs = resolved.rootPath;
+            targetItemId = resolved.rawItemId;
+          }
+          if (action === 'start') {
+            result = await processManager.startService(targetWs, targetItemId);
+          } else if (action === 'release_and_start') {
+            result = await processManager.startService(targetWs, targetItemId, { forceReleasePort: true });
+          } else if (action === 'stop') {
+            result = await processManager.stopService(targetWs, targetItemId);
+          } else {
+            result = await processManager.restartService(targetWs, targetItemId);
+          }
         } else {
           return { statusCode: 400, body: { ok: false, error: `Unsupported action: ${action}` } };
         }
         bumpVersion();
-        const view = await getProjectViewSafe(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return {
           statusCode: 200,
           body: {
@@ -966,14 +1113,20 @@ function createRunnerRuntime(options = {}) {
           };
         }
 
-        const workspacePath = resolveWs(body?.workspacePath);
-        if (!workspacePath) {
+        const wsList = resolveWsList(body);
+        if (wsList.length === 0) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
         }
-        const project = registryStore.getProject(workspacePath);
-        const uiPrefs = uiPrefsStore.updatePrefs(workspacePath, patch, project);
+        let uiPrefs;
+        if (wsList.length >= 2) {
+          const multiView = await processManager.getMultiRootProjectView(wsList);
+          uiPrefs = uiPrefsStore.updatePrefsByProjectId(computeMultiRootProjectId(wsList), patch, multiView);
+        } else {
+          const project = registryStore.getProject(wsList[0]);
+          uiPrefs = uiPrefsStore.updatePrefs(wsList[0], patch, project);
+        }
         bumpVersion();
-        const view = await getProjectViewSafe(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return {
           statusCode: 200,
           body: { ok: true, version, demo: false, uiPrefs, view },
@@ -1026,27 +1179,58 @@ function createRunnerRuntime(options = {}) {
           };
         }
 
-        const workspacePath = resolveWs(body?.workspacePath);
-        if (!workspacePath) {
+        const wsList = resolveWsList(body);
+        if (wsList.length === 0) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
         }
-        const project = registryStore.upsertItem({ workspacePath, kind, item });
-        if (hasAutoStart) {
-          const prefKey = makeItemPrefKey(item.repo, item.id);
-          uiPrefsStore.updatePrefs(
-            workspacePath,
-            { setAutoStart: { [prefKey]: Boolean(body.autoStart) } },
-            project,
-          );
-        }
-        if (shouldRestart && kind === 'service') {
-          const snap = processManager.getRuntimeSnapshot?.(workspacePath, item.id);
-          if (snap?.status === 'running' || snap?.status === 'starting') {
-            await processManager.restartService(workspacePath, item.id);
+        let project;
+        if (wsList.length >= 2) {
+          const resolved = processManager.resolveMultiRootTarget(wsList, item.id, item.repo);
+          if (!resolved) {
+            return { statusCode: 404, body: { ok: false, error: `Item not found: ${item.id}` } };
+          }
+          const childItem = { ...item, id: resolved.rawItemId };
+          delete childItem.rawId;
+          delete childItem.workspacePath;
+          if (resolved.project?.configSource !== 'multi-repo-discovered') {
+            delete childItem.repo;
+          }
+          project = registryStore.upsertItem({ workspacePath: resolved.rootPath, kind, item: childItem });
+          if (hasAutoStart) {
+            const prefKey = makeItemPrefKey(resolved.repoId, resolved.rawItemId);
+            const multiView = await processManager.getMultiRootProjectView(wsList);
+            uiPrefsStore.updatePrefsByProjectId(
+              computeMultiRootProjectId(wsList),
+              { setAutoStart: { [prefKey]: Boolean(body.autoStart) } },
+              multiView,
+            );
+          }
+          if (shouldRestart && kind === 'service') {
+            const snap = processManager.getRuntimeSnapshot?.(resolved.rootPath, resolved.rawItemId);
+            if (snap?.status === 'running' || snap?.status === 'starting') {
+              await processManager.restartService(resolved.rootPath, resolved.rawItemId);
+            }
+          }
+        } else {
+          const workspacePath = wsList[0];
+          project = registryStore.upsertItem({ workspacePath, kind, item });
+          if (hasAutoStart) {
+            const prefKey = makeItemPrefKey(item.repo, item.id);
+            uiPrefsStore.updatePrefs(
+              workspacePath,
+              { setAutoStart: { [prefKey]: Boolean(body.autoStart) } },
+              project,
+            );
+          }
+          if (shouldRestart && kind === 'service') {
+            const snap = processManager.getRuntimeSnapshot?.(workspacePath, item.id);
+            if (snap?.status === 'running' || snap?.status === 'starting') {
+              await processManager.restartService(workspacePath, item.id);
+            }
           }
         }
         bumpVersion();
-        const view = await getProjectViewSafe(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return {
           statusCode: 200,
           body: { ok: true, version, demo: false, project, view },
@@ -1076,13 +1260,23 @@ function createRunnerRuntime(options = {}) {
           };
         }
 
-        const workspacePath = resolveWs(body?.workspacePath);
-        if (!workspacePath || !itemId) {
+        const wsList = resolveWsList(body);
+        if (wsList.length === 0 || !itemId) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath and itemId are required' } };
+        }
+        let targetWs = wsList[0];
+        let targetItemId = itemId;
+        if (wsList.length >= 2) {
+          const resolved = processManager.resolveMultiRootTarget(wsList, itemId, body?.repoId);
+          if (!resolved) {
+            return { statusCode: 404, body: { ok: false, error: `Delivery not found: ${itemId}` } };
+          }
+          targetWs = resolved.rootPath;
+          targetItemId = resolved.rawItemId;
         }
         let result;
         if (action === 'build') {
-          result = await processManager.runDelivery(workspacePath, itemId);
+          result = await processManager.runDelivery(targetWs, targetItemId);
         } else if (
           action === 'reveal_in_finder'
           || action === 'open_file'
@@ -1090,7 +1284,7 @@ function createRunnerRuntime(options = {}) {
           || action === 'preview_static'
           || action === 'post_action'
         ) {
-          result = await processManager.runDeliveryAction(workspacePath, itemId, {
+          result = await processManager.runDeliveryAction(targetWs, targetItemId, {
             kind: action,
             postActionId,
           });
@@ -1098,7 +1292,7 @@ function createRunnerRuntime(options = {}) {
           return { statusCode: 400, body: { ok: false, error: `Unsupported action: ${action}` } };
         }
         bumpVersion();
-        const view = await getProjectViewSafe(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return {
           statusCode: 200,
           body: {
@@ -1135,9 +1329,9 @@ function createRunnerRuntime(options = {}) {
           };
         }
 
-        const workspacePath = resolveWs(body?.workspacePath);
+        const wsList = resolveWsList(body);
         if (action === 'stop_all') {
-          await processManager.stopAllGlobal(workspacePath || null);
+          await processManager.stopAllGlobal(wsList.length > 0 ? wsList : null);
         } else if (action === 'stop_one') {
           if (!body?.targetWorkspacePath || !body?.serviceId) {
             return { statusCode: 400, body: { ok: false, error: 'targetWorkspacePath and serviceId are required' } };
@@ -1150,7 +1344,7 @@ function createRunnerRuntime(options = {}) {
           return { statusCode: 400, body: { ok: false, error: `Unsupported action: ${action}` } };
         }
         bumpVersion();
-        const view = await getProjectViewSafe(workspacePath);
+        const view = await getProjectViewSafe(wsList);
         return {
           statusCode: 200,
           body: { ok: true, version, demo: false, view },
@@ -1183,15 +1377,18 @@ function createRunnerRuntime(options = {}) {
           };
         }
 
-        const workspacePath = resolveWs(body?.workspacePath);
-        if (!workspacePath) {
+        const wsList = resolveWsList(body);
+        if (wsList.length === 0) {
           return { statusCode: 400, body: { ok: false, error: 'workspacePath is required' } };
         }
         return runAiHandoff({
-          workspacePath,
+          workspacePath: wsList[0],
+          workspacePaths: wsList,
+          targetWorkspacePath: body?.targetWorkspacePath,
           mode,
           kind,
           itemId,
+          repoId: body?.repoId,
           conversationId: body?.conversationId,
         });
       }

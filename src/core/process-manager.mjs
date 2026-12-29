@@ -2,7 +2,15 @@ import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import * as defaultArtifactVerifier from './artifact-verifier.mjs';
 import * as defaultEnvLoader from './env-loader.mjs';
-import { computeProjectId, normalizeWorkspacePath, resolveDataDir, resolveGitInfo } from './paths.mjs';
+import {
+  computeMultiRootProjectId,
+  computeProjectId,
+  isPathEqual,
+  normalizeWorkspacePath,
+  normalizeWorkspacePaths,
+  resolveDataDir,
+  resolveGitInfo,
+} from './paths.mjs';
 import * as defaultPortProbe from './port-probe.mjs';
 import { createRegistryStore } from './registry-store.mjs';
 import { createStaticPreviewManager } from './static-preview.mjs';
@@ -252,12 +260,14 @@ export function createProcessManager({
     };
   }
 
-  function getGlobalRunning(excludeWorkspacePath = null) {
-    const normExclude = excludeWorkspacePath ? normalizeWorkspacePath(excludeWorkspacePath) : null;
+  function getGlobalRunning(excludeWorkspacePaths = null) {
+    const excludes = Array.isArray(excludeWorkspacePaths)
+      ? normalizeWorkspacePaths(excludeWorkspacePaths)
+      : (excludeWorkspacePaths ? [normalizeWorkspacePath(excludeWorkspacePaths)] : []);
     const running = [];
     for (const state of serviceStates.values()) {
       if (state.status !== 'running') continue;
-      if (normExclude && state.workspacePath === normExclude) continue;
+      if (excludes.some((ex) => isPathEqual(state.workspacePath, ex))) continue;
       const project = registryStore.getProject(state.workspacePath);
       const spec = project?.services?.find((s) => s.id === state.serviceId);
       running.push({
@@ -989,8 +999,361 @@ export function createProcessManager({
     return null;
   }
 
-  async function stopAllGlobal(excludeWorkspacePath = null) {
-    const running = getGlobalRunning(excludeWorkspacePath);
+  function buildMultiRootEntries(workspacePaths) {
+    const wsList = normalizeWorkspacePaths(workspacePaths);
+    const basenameCounts = new Map();
+    for (const rootPath of wsList) {
+      const base = path.basename(rootPath) || rootPath;
+      const key = process.platform === 'win32' ? base.toLowerCase() : base;
+      basenameCounts.set(key, (basenameCounts.get(key) || 0) + 1);
+    }
+
+    const usedIds = new Set();
+    const entries = wsList.map((rootPath) => {
+      const base = path.basename(rootPath) || rootPath;
+      const baseKey = process.platform === 'win32' ? base.toLowerCase() : base;
+      let repoId = (basenameCounts.get(baseKey) || 0) > 1
+        ? `${base}-${computeProjectId(rootPath).slice(0, 4)}`
+        : base;
+      while (usedIds.has(repoId)) {
+        repoId = `${base}-${computeProjectId(`${rootPath}:${usedIds.size}`).slice(0, 4)}`;
+      }
+      usedIds.add(repoId);
+
+      const project = registryStore.getProject(rootPath);
+      const gitInfo = project
+        ? { branch: project.gitBranch ?? null, isWorktree: Boolean(project.isWorktree) }
+        : resolveGitInfo(rootPath);
+
+      return {
+        repoId,
+        name: project?.displayName || base,
+        rootPath,
+        workspacePath: rootPath,
+        gitInfo,
+        project,
+        registered: Boolean(project),
+      };
+    });
+
+    const idCounts = new Map();
+    for (const entry of entries) {
+      if (!entry.project) continue;
+      for (const item of [...(entry.project.services || []), ...(entry.project.deliveries || [])]) {
+        if (!item || typeof item.id !== 'string' || !item.id) continue;
+        idCounts.set(item.id, (idCounts.get(item.id) || 0) + 1);
+      }
+    }
+
+    return { wsList, entries, idCounts };
+  }
+
+  function resolveMultiRootTarget(workspacePaths, itemId, repoIdHint = null) {
+    if (!itemId || typeof itemId !== 'string') return null;
+    const { entries, idCounts } = buildMultiRootEntries(workspacePaths);
+    const ordered = repoIdHint
+      ? entries.filter((e) => e.repoId === repoIdHint)
+      : entries;
+    const searchList = ordered.length > 0 ? ordered : entries;
+
+    for (const entry of searchList) {
+      if (!entry.project) continue;
+      for (const [kind, list] of [
+        ['service', entry.project.services || []],
+        ['delivery', entry.project.deliveries || []],
+      ]) {
+        for (const item of list) {
+          if (!item || typeof item.id !== 'string') continue;
+          const scopedId = (idCounts.get(item.id) || 0) > 1
+            ? `${entry.repoId}:${item.id}`
+            : item.id;
+          const prefixedId = `${entry.repoId}:${item.id}`;
+          if (itemId === scopedId || itemId === prefixedId) {
+            return {
+              rootPath: entry.rootPath,
+              repoId: entry.repoId,
+              rawItemId: item.id,
+              scopedId,
+              kind,
+              project: entry.project,
+              item,
+            };
+          }
+        }
+      }
+    }
+
+    // Fallback: match bare id if unique or hinted
+    for (const entry of searchList) {
+      if (!entry.project) continue;
+      for (const [kind, list] of [
+        ['service', entry.project.services || []],
+        ['delivery', entry.project.deliveries || []],
+      ]) {
+        const match = list.find((item) => item && item.id === itemId);
+        if (match) {
+          const scopedId = (idCounts.get(match.id) || 0) > 1
+            ? `${entry.repoId}:${match.id}`
+            : match.id;
+          return {
+            rootPath: entry.rootPath,
+            repoId: entry.repoId,
+            rawItemId: match.id,
+            scopedId,
+            kind,
+            project: entry.project,
+            item: match,
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function getMultiRootProjectView(workspacePaths) {
+    const { wsList, entries, idCounts } = buildMultiRootEntries(workspacePaths);
+    if (wsList.length === 0) {
+      return {
+        registered: false,
+        workspacePath: '',
+        workspacePaths: [],
+        displayName: 'AGY Runner',
+        gitBranch: null,
+        isWorktree: false,
+        inheritedFrom: null,
+        inheritedName: null,
+        repos: [],
+        uiPrefs: uiPrefsStore.getPrefs('', null),
+        services: [],
+        deliveries: [],
+        otherRunning: [],
+      };
+    }
+    if (wsList.length === 1) {
+      return getProjectView(wsList[0]);
+    }
+
+    const repos = [];
+    const services = [];
+    const deliveries = [];
+    let anyRegistered = false;
+
+    for (const entry of entries) {
+      if (!entry.project) {
+        repos.push({
+          id: entry.repoId,
+          name: entry.name,
+          path: entry.rootPath,
+          workspacePath: entry.rootPath,
+          branch: entry.gitInfo.branch ?? null,
+          isWorktree: Boolean(entry.gitInfo.isWorktree),
+          unregistered: true,
+        });
+        continue;
+      }
+
+      anyRegistered = true;
+      const rootView = await getProjectView(entry.rootPath);
+      repos.push({
+        id: entry.repoId,
+        name: rootView.displayName || entry.name,
+        path: entry.rootPath,
+        workspacePath: entry.rootPath,
+        branch: rootView.gitBranch ?? entry.gitInfo.branch ?? null,
+        isWorktree: Boolean(rootView.isWorktree),
+      });
+
+      for (const svc of rootView.services || []) {
+        const scopedId = (idCounts.get(svc.id) || 0) > 1
+          ? `${entry.repoId}:${svc.id}`
+          : svc.id;
+        services.push({
+          ...svc,
+          id: scopedId,
+          rawId: svc.id,
+          repo: entry.repoId,
+          workspacePath: entry.rootPath,
+        });
+      }
+      for (const del of rootView.deliveries || []) {
+        const scopedId = (idCounts.get(del.id) || 0) > 1
+          ? `${entry.repoId}:${del.id}`
+          : del.id;
+        deliveries.push({
+          ...del,
+          id: scopedId,
+          rawId: del.id,
+          repo: entry.repoId,
+          workspacePath: entry.rootPath,
+        });
+      }
+    }
+
+    const multiProjectId = computeMultiRootProjectId(wsList);
+    const uiPrefs = uiPrefsStore.getPrefsByProjectId(multiProjectId, {
+      repos,
+      services,
+      deliveries,
+    });
+    const hostProjectName = typeof process.env.ANTIGRAVITY_PROJECT_NAME === 'string'
+      ? process.env.ANTIGRAVITY_PROJECT_NAME.trim()
+      : '';
+    const displayName = hostProjectName
+      || (repos.length > 1 ? `${repos[0].name} +${repos.length - 1}` : (repos[0]?.name || 'AGY Runner'));
+
+    return {
+      registered: anyRegistered,
+      workspacePath: wsList[0],
+      workspacePaths: wsList,
+      multiRoot: true,
+      displayName,
+      gitBranch: null,
+      isWorktree: false,
+      inheritedFrom: null,
+      inheritedName: null,
+      repos,
+      uiPrefs,
+      services,
+      deliveries,
+      otherRunning: getGlobalRunning(wsList),
+    };
+  }
+
+  function matchesMultiRootPref(prefList, repoId, rawId, scopedId, isUnique) {
+    if (!Array.isArray(prefList) || prefList.length === 0) return false;
+    const repoKey = makeItemPrefKey(repoId, rawId);
+    if (prefList.includes(repoKey) || prefList.includes(scopedId)) return true;
+    return isUnique && prefList.includes(rawId);
+  }
+
+  async function controlMultiRootScope(
+    workspacePaths,
+    { action, repoIds = [], respectAutoStart = true, forceReleasePort = false } = {},
+  ) {
+    if (action === 'stop_all_global') {
+      return controlScope('', { action: 'stop_all_global' });
+    }
+
+    const { wsList, entries, idCounts } = buildMultiRootEntries(workspacePaths);
+    const repos = entries.map((e) => ({ id: e.repoId, name: e.name }));
+    const services = [];
+    for (const entry of entries) {
+      if (!entry.project) continue;
+      for (const spec of entry.project.services || []) {
+        const scopedId = (idCounts.get(spec.id) || 0) > 1
+          ? `${entry.repoId}:${spec.id}`
+          : spec.id;
+        services.push({
+          ...spec,
+          id: scopedId,
+          rawId: spec.id,
+          repo: entry.repoId,
+          rootPath: entry.rootPath,
+        });
+      }
+    }
+
+    const uiPrefs = uiPrefsStore.getPrefsByProjectId(
+      computeMultiRootProjectId(wsList),
+      { repos, services, deliveries: [] },
+    );
+    const hiddenRepoSet = new Set(uiPrefs.hiddenRepos || []);
+    const targetRepoSet = new Set(Array.isArray(repoIds) ? repoIds : []);
+
+    const affected = [];
+    let skippedCount = 0;
+    let stoppedCount = 0;
+
+    const decorateView = (entry, rawView) => {
+      const withTail = attachTailIfNeeded(entry.rootPath, rawView);
+      const scopedId = (idCounts.get(entry.rawId) || 0) > 1
+        ? `${entry.repo}:${entry.rawId}`
+        : entry.rawId;
+      return {
+        ...withTail,
+        id: scopedId,
+        rawId: entry.rawId,
+        repo: entry.repo,
+        workspacePath: entry.rootPath,
+      };
+    };
+
+    for (const svc of services) {
+      const isUnique = (idCounts.get(svc.rawId) || 0) <= 1;
+      const isRepoHidden = hiddenRepoSet.has(svc.repo);
+      const isHiddenItem = matchesMultiRootPref(uiPrefs.hiddenItems, svc.repo, svc.rawId, svc.id, isUnique);
+      const isExcluded = matchesMultiRootPref(uiPrefs.startupExcludedItems, svc.repo, svc.rawId, svc.id, isUnique);
+      const state = getOrCreateServiceState(svc.rootPath, svc.rawId);
+
+      if (action === 'start_visible') {
+        if (isRepoHidden || isHiddenItem) continue;
+        if (respectAutoStart && isExcluded) {
+          skippedCount += 1;
+          continue;
+        }
+        const view = await startService(svc.rootPath, svc.rawId, { forceReleasePort });
+        affected.push(decorateView(svc, view));
+      } else if (action === 'stop_visible') {
+        if (isRepoHidden) continue;
+        if (state.status === 'running' || state.status === 'starting') {
+          const view = await stopService(svc.rootPath, svc.rawId);
+          affected.push(decorateView(svc, view));
+          stoppedCount += 1;
+        }
+      } else if (action === 'stop_hidden') {
+        if (!isRepoHidden && !isHiddenItem) continue;
+        if (state.status === 'running' || state.status === 'starting') {
+          const view = await stopService(svc.rootPath, svc.rawId);
+          affected.push(decorateView(svc, view));
+          stoppedCount += 1;
+        }
+      } else if (action === 'start_repos') {
+        if (!targetRepoSet.has(svc.repo)) continue;
+        if (respectAutoStart && isExcluded) {
+          skippedCount += 1;
+          continue;
+        }
+        const view = await startService(svc.rootPath, svc.rawId, { forceReleasePort });
+        affected.push(decorateView(svc, view));
+      } else if (action === 'stop_repos') {
+        if (!targetRepoSet.has(svc.repo)) continue;
+        if (state.status === 'running' || state.status === 'starting') {
+          const view = await stopService(svc.rootPath, svc.rawId);
+          affected.push(decorateView(svc, view));
+          stoppedCount += 1;
+        }
+      } else if (action === 'restart_repos') {
+        if (!targetRepoSet.has(svc.repo)) continue;
+        if (respectAutoStart && isExcluded) {
+          skippedCount += 1;
+          continue;
+        }
+        if (state.status === 'running' || state.status === 'starting') {
+          await stopService(svc.rootPath, svc.rawId);
+          stoppedCount += 1;
+        }
+        const view = await startService(svc.rootPath, svc.rawId, { forceReleasePort });
+        affected.push(decorateView(svc, view));
+      } else if (action === 'start_all') {
+        const view = await startService(svc.rootPath, svc.rawId, { forceReleasePort });
+        affected.push(decorateView(svc, view));
+      } else if (action === 'stop_all') {
+        if (state.status === 'running' || state.status === 'starting') {
+          const view = await stopService(svc.rootPath, svc.rawId);
+          affected.push(decorateView(svc, view));
+          stoppedCount += 1;
+        }
+      } else {
+        throw new Error(`Unsupported controlScope action: ${String(action)}`);
+      }
+    }
+
+    return { ok: true, action, affected, skippedCount, stoppedCount };
+  }
+
+  async function stopAllGlobal(excludeWorkspacePaths = null) {
+    const running = getGlobalRunning(excludeWorkspacePaths);
     for (const item of running) {
       await stopService(item.workspacePath, item.serviceId);
     }
@@ -1018,6 +1381,10 @@ export function createProcessManager({
 
   return {
     getProjectView,
+    getMultiRootProjectView,
+    buildMultiRootEntries,
+    resolveMultiRootTarget,
+    controlMultiRootScope,
     startService,
     stopService,
     restartService,

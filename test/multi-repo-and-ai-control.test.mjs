@@ -1046,3 +1046,232 @@ test('Powertools slot provider: filter:service / filter:delivery toggle persiste
     [{ id: 'web', title: 'Web :3000' }],
   );
 });
+
+test('Multi-root workspace aggregation, AI register/sync prompts, independent control, and Overview +N unregistered row', async (t) => {
+  const tmp = makeTempDir('agy-runner-multiroot-');
+  const dataDir = path.join(tmp, 'data');
+  const repoA = path.join(tmp, 'admin-web');
+  const repoB = path.join(tmp, 'yudao-cloud');
+  const repoC = path.join(tmp, 'staff-mini');
+  fs.mkdirSync(repoA, { recursive: true });
+  fs.mkdirSync(repoB, { recursive: true });
+  fs.mkdirSync(repoC, { recursive: true });
+  initFakeGitRepo(repoA, 'main');
+  initFakeGitRepo(repoB, 'dev');
+  initFakeGitRepo(repoC, 'feat/mini');
+  writeTestHttpService(repoA, 'svc.mjs', 'web');
+  writeTestHttpService(repoB, 'svc.mjs', 'api');
+
+  const pA = await getFreePort();
+  const pB = await getFreePort();
+
+  const instance = await startStandaloneServer({
+    port: 0,
+    dataDir,
+  });
+
+  t.after(async () => {
+    await instance.close().catch(() => {});
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${instance.port}`;
+  const postApi = async (route, body) => {
+    const res = await fetch(`${origin}${route}`, {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, data: await res.json() };
+  };
+
+  // Register ONLY repoA (simulating HSWL-ALL where only frontend was registered)
+  instance.runtime.registryStore.registerProject({
+    workspacePath: repoA,
+    displayName: 'Admin Web',
+    services: [
+      {
+        id: 'dev',
+        name: 'Web Dev',
+        command: `"${process.execPath}" svc.mjs`,
+        expectedPort: pA,
+        protocol: 'http',
+        env: { PORT: String(pA) },
+      },
+    ],
+    deliveries: [],
+  });
+
+  const wsList = [repoA, repoB, repoC];
+
+  // 1) /api/state returns all 3 roots, with repoB and repoC marked unregistered
+  const stateRes = await postApi('/api/state', { workspacePaths: wsList });
+  assert.equal(stateRes.status, 200);
+  assert.equal(stateRes.data.view.registered, true);
+  assert.equal(stateRes.data.view.multiRoot, true);
+  assert.equal(stateRes.data.view.repos.length, 3);
+  assert.deepEqual(
+    stateRes.data.view.repos.map((r) => ({ id: r.id, registered: !r.unregistered, branch: r.branch })),
+    [
+      { id: 'admin-web', registered: true, branch: 'main' },
+      { id: 'yudao-cloud', registered: false, branch: 'dev' },
+      { id: 'staff-mini', registered: false, branch: 'feat/mini' },
+    ],
+  );
+
+  // 2) /api/ai/handoff register & sync prompts list all 3 repos with paths & status
+  const regHandoff = await postApi('/api/ai/handoff', { workspacePaths: wsList, mode: 'register' });
+  assert.equal(regHandoff.status, 200);
+  assert.ok(regHandoff.data.prompt.includes('Admin Web'));
+  assert.ok(regHandoff.data.prompt.includes('yudao-cloud'));
+  assert.ok(regHandoff.data.prompt.includes('staff-mini'));
+  assert.ok(regHandoff.data.prompt.includes('[已注册]'));
+  assert.ok(regHandoff.data.prompt.includes('[未注册]'));
+  assert.ok(regHandoff.data.prompt.includes('严禁只注册第一个或仅前端仓库'));
+
+  const syncHandoff = await postApi('/api/ai/handoff', { workspacePaths: wsList, mode: 'sync' });
+  assert.equal(syncHandoff.status, 200);
+  assert.ok(syncHandoff.data.prompt.includes('yudao-cloud'));
+  assert.ok(syncHandoff.data.prompt.includes('staff-mini'));
+  assert.ok(syncHandoff.data.prompt.includes('仍有 2 个仓库未注册'));
+
+  // 3) Powertools overview renders registered services AND +2 unregistered row with AI 注册 action
+  const slotHandler = createSlotProviderHandler({ dataDir });
+  const slotRender = await slotHandler({
+    id: 'mr-slot-1',
+    op: 'render',
+    slot: 'overview',
+    language: 'zh-CN',
+    workspacePaths: wsList,
+  });
+  assert.equal(slotRender.ok, true);
+  assertSlotContract(slotRender);
+  const unregRow = slotRender.rows.find((r) => r.id === 'unregistered-repos');
+  assert.ok(unregRow, 'Overview slot should show unregistered-repos row');
+  assert.equal(unregRow.title, '+2 仓未注册');
+  assert.equal(unregRow.actions[0].id, 'ai-register');
+  assert.equal(unregRow.actions[0].label, 'AI 注册');
+
+  // 4) Register repoB with colliding item id 'dev' -> both roots stay visible & independently controllable
+  instance.runtime.registryStore.registerProject({
+    workspacePath: repoB,
+    displayName: 'Yudao Cloud',
+    services: [
+      {
+        id: 'dev',
+        name: 'API Server',
+        command: `"${process.execPath}" svc.mjs`,
+        expectedPort: pB,
+        protocol: 'http',
+        env: { PORT: String(pB) },
+      },
+    ],
+    deliveries: [],
+  });
+
+  const bothRes = await postApi('/api/state', { workspacePaths: wsList });
+  assert.equal(bothRes.data.view.services.length, 2);
+  assert.deepEqual(
+    bothRes.data.view.services.map((s) => s.id).sort(),
+    ['admin-web:dev', 'yudao-cloud:dev'],
+  );
+
+  // Start only yudao-cloud:dev via multi-root service action
+  const startB = await postApi('/api/service/action', {
+    workspacePaths: wsList,
+    action: 'start',
+    itemId: 'yudao-cloud:dev',
+  });
+  assert.equal(startB.status, 200);
+  assert.equal(startB.data.ok, true);
+  assert.equal(startB.data.view.services.find((s) => s.id === 'yudao-cloud:dev').status, 'running');
+  assert.equal(startB.data.view.services.find((s) => s.id === 'admin-web:dev').status, 'stopped');
+
+  // Update item name on yudao-cloud:dev preserves rawId 'dev' in repoB's .agents/agy-runner.json
+  const updB = await postApi('/api/item/update', {
+    workspacePaths: wsList,
+    kind: 'service',
+    item: {
+      id: 'yudao-cloud:dev',
+      repo: 'yudao-cloud',
+      name: 'Yudao API',
+      command: `"${process.execPath}" svc.mjs`,
+      expectedPort: pB,
+      protocol: 'http',
+    },
+  });
+  assert.equal(updB.status, 200);
+  assert.equal(updB.data.ok, true);
+  const repoBConfig = JSON.parse(fs.readFileSync(path.join(repoB, '.agents', 'agy-runner.json'), 'utf8'));
+  assert.equal(repoBConfig.services[0].id, 'dev');
+  assert.equal(repoBConfig.services[0].name, 'Yudao API');
+
+  // Multi-root ui-prefs persist across calls
+  const prefsRes = await postApi('/api/ui-prefs/update', {
+    workspacePaths: wsList,
+    patch: { collapseRepos: ['staff-mini'] },
+  });
+  assert.equal(prefsRes.status, 200);
+  assert.deepEqual(prefsRes.data.view.uiPrefs.collapsedRepos, ['staff-mini']);
+
+  // Stop repoB via scoped action
+  const stopB = await postApi('/api/service/action', {
+    workspacePaths: wsList,
+    action: 'stop_repo',
+    repoId: 'yudao-cloud',
+  });
+  assert.equal(stopB.status, 200);
+  assert.equal(stopB.data.stoppedCount, 1);
+  assert.equal(stopB.data.view.services.find((s) => s.id === 'yudao-cloud:dev').status, 'stopped');
+});
+
+test('discoverMultiRepoProject includes unregistered sibling .git repos and AI prompts list all child git repos', async (t) => {
+  const tmp = makeTempDir('agy-runner-sibling-git-');
+  const dataDir = path.join(tmp, 'data');
+  const parentWs = path.join(tmp, 'HSWL-ALL');
+  const frontRepo = path.join(parentWs, 'admin-vben-frontend');
+  const backRepo = path.join(parentWs, 'yudao-cloud');
+  fs.mkdirSync(path.join(frontRepo, '.agents'), { recursive: true });
+  fs.mkdirSync(backRepo, { recursive: true });
+  initFakeGitRepo(frontRepo, 'main');
+  initFakeGitRepo(backRepo, 'develop');
+
+  fs.writeFileSync(
+    path.join(frontRepo, '.agents', 'agy-runner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      displayName: 'Admin Frontend',
+      services: [{ id: 'web', name: 'Web', command: 'pnpm dev', expectedPort: 5666 }],
+      deliveries: [],
+    }, null, 2),
+  );
+
+  const store = createRegistryStore({ dataDir });
+  const discovered = store.getProject(parentWs);
+  assert.ok(discovered);
+  assert.equal(discovered.configSource, 'multi-repo-discovered');
+  assert.deepEqual(
+    discovered.repos.map((r) => ({ id: r.id, branch: r.branch, unregistered: Boolean(r.unregistered) })),
+    [
+      { id: 'admin-vben-frontend', branch: 'main', unregistered: false },
+      { id: 'yudao-cloud', branch: 'develop', unregistered: true },
+    ],
+  );
+
+  const instance = await startStandaloneServer({ port: 0, dataDir, defaultWorkspacePath: parentWs });
+  t.after(async () => {
+    await instance.close().catch(() => {});
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${instance.port}`;
+  const handoffRes = await (await fetch(`${origin}/api/ai/handoff`, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspacePath: parentWs, mode: 'sync' }),
+  })).json();
+  assert.equal(handoffRes.ok, true);
+  assert.ok(handoffRes.prompt.includes('admin-vben-frontend'));
+  assert.ok(handoffRes.prompt.includes('yudao-cloud'));
+  assert.ok(handoffRes.prompt.includes('1 个未注册的子 Git 仓库'));
+});
